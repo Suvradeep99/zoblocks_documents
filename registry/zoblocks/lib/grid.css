@@ -128,7 +128,7 @@
 }
 
 /* ---------------------------------------------------------------- */
-/* Toolbar, criteria and filter panel — caller-owned content         */
+/* DataGrid controls layout: toolbar, criteria and filter workspace */
 /* ---------------------------------------------------------------- */
 
 .zb-grid__controls {

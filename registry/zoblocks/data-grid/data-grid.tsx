@@ -1193,10 +1193,8 @@ export function DataGrid<Row>({
       {toolbar != null || filterPanel != null || criteria != null ? (
         <div className="zb-grid__controls">
           {toolbar != null ? <div className="zb-grid__toolbar">{toolbar}</div> : null}
-
-          {filterPanel != null ? <div className="zb-grid__filter-panel">{filterPanel}</div> : null}
-
           {criteria != null ? <div className="zb-grid__criteria">{criteria}</div> : null}
+          {filterPanel != null ? <div className="zb-grid__filter-panel">{filterPanel}</div> : null}
         </div>
       ) : null}
 

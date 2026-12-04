@@ -1826,7 +1826,7 @@ describe("an export is an attack surface", () => {
 /* ------------------------------------------------------------------ */
 
 describe("toolbar and criteria layout", () => {
-  it("renders caller-owned content in all three layout slots", () => {
+  it("renders content in all three layout regions", () => {
     render(
       <DataGrid
         {...base}
@@ -1876,9 +1876,9 @@ describe("toolbar and criteria layout", () => {
     expect(criteria!.parentElement).toBe(controls);
 
     const controlsChildren = Array.from(controls!.children);
-    expect(controlsChildren.indexOf(toolbar!)).toBeLessThan(controlsChildren.indexOf(filterPanel!));
-    expect(controlsChildren.indexOf(filterPanel!)).toBeLessThan(
-      controlsChildren.indexOf(criteria!),
+    expect(controlsChildren.indexOf(toolbar!)).toBeLessThan(controlsChildren.indexOf(criteria!));
+    expect(controlsChildren.indexOf(criteria!)).toBeLessThan(
+      controlsChildren.indexOf(filterPanel!),
     );
 
     const gridChildren = Array.from(grid!.children);
