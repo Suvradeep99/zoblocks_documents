@@ -131,6 +131,12 @@
 /* Toolbar, criteria and filter panel — caller-owned content         */
 /* ---------------------------------------------------------------- */
 
+.zb-grid__controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
 .zb-grid__toolbar {
   display: flex;
   flex-wrap: wrap;

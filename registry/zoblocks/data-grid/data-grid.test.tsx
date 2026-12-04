@@ -1856,6 +1856,7 @@ describe("toolbar and criteria layout", () => {
     );
 
     const grid = view.container.querySelector(".zb-grid");
+    const controls = view.container.querySelector(".zb-grid__controls");
     const toolbar = view.container.querySelector(".zb-grid__toolbar");
     const criteria = view.container.querySelector(".zb-grid__criteria");
     const filterPanel = view.container.querySelector(".zb-grid__filter-panel");
@@ -1863,23 +1864,32 @@ describe("toolbar and criteria layout", () => {
     const scroll = view.container.querySelector(".zb-grid__scroll");
 
     expect(grid).toBeTruthy();
+    expect(controls).toBeTruthy();
     expect(toolbar).toBeTruthy();
     expect(criteria).toBeTruthy();
     expect(filterPanel).toBeTruthy();
     expect(strip).toBeTruthy();
     expect(scroll).toBeTruthy();
 
-    const children = Array.from(grid!.children);
+    expect(toolbar!.parentElement).toBe(controls);
+    expect(filterPanel!.parentElement).toBe(controls);
+    expect(criteria!.parentElement).toBe(controls);
 
-    expect(children.indexOf(toolbar!)).toBeLessThan(children.indexOf(filterPanel!));
-    expect(children.indexOf(filterPanel!)).toBeLessThan(children.indexOf(criteria!));
-    expect(children.indexOf(criteria!)).toBeLessThan(children.indexOf(strip!));
-    expect(children.indexOf(strip!)).toBeLessThan(children.indexOf(scroll!));
+    const controlsChildren = Array.from(controls!.children);
+    expect(controlsChildren.indexOf(toolbar!)).toBeLessThan(controlsChildren.indexOf(filterPanel!));
+    expect(controlsChildren.indexOf(filterPanel!)).toBeLessThan(
+      controlsChildren.indexOf(criteria!),
+    );
+
+    const gridChildren = Array.from(grid!.children);
+    expect(gridChildren.indexOf(controls!)).toBeLessThan(gridChildren.indexOf(strip!));
+    expect(gridChildren.indexOf(strip!)).toBeLessThan(gridChildren.indexOf(scroll!));
   });
 
   it("does not render empty wrappers when slots are omitted", () => {
     const view = render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
 
+    expect(view.container.querySelector(".zb-grid__controls")).toBeNull();
     expect(view.container.querySelector(".zb-grid__toolbar")).toBeNull();
     expect(view.container.querySelector(".zb-grid__criteria")).toBeNull();
     expect(view.container.querySelector(".zb-grid__filter-panel")).toBeNull();

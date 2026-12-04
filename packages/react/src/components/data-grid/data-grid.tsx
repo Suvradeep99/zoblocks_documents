@@ -1198,11 +1198,17 @@ export function DataGrid<Row>({
         </header>
       ) : null}
 
-      {toolbar != null ? <div className="zb-grid__toolbar">{toolbar}</div> : null}
+      {toolbar != null || filterPanel != null || criteria != null ? (
+        <div className="zb-grid__controls">
+          {toolbar != null ? <div className="zb-grid__toolbar">{toolbar}</div> : null}
 
-      {filterPanel != null ? <div className="zb-grid__filter-panel">{filterPanel}</div> : null}
+          {filterPanel != null ? (
+            <div className="zb-grid__filter-panel">{filterPanel}</div>
+          ) : null}
 
-      {criteria != null ? <div className="zb-grid__criteria">{criteria}</div> : null}
+          {criteria != null ? <div className="zb-grid__criteria">{criteria}</div> : null}
+        </div>
+      ) : null}
 
       {/*
         One strip above the header, with two things that can occupy it.
