@@ -176,7 +176,7 @@ export interface DataGridColumn<Row> extends GridColumnSpec<Row> {
   groupable?: boolean;
   /** Whether the host allows this column to be pinned left or right. */
   pinnable?: boolean;
-  /** Whether the host allows this column to be hidden. */
+  /** Whether the reader can hide this column using the grid controls. */
   hideable?: boolean;
 }
 
@@ -281,9 +281,6 @@ export interface DataGridProps<Row> {
   columnPinning?: DataGridColumnPinning;
   /** Change per-column pin placement. */
   onColumnPinningChange?: (pinning: DataGridColumnPinning) => void;
-
-  /** Hide one column; the host removes it from the displayed column list. */
-  onHideColumn?: (columnKey: string) => void;
 
   /**
    * Results that have landed and are being held.
@@ -469,7 +466,6 @@ export function DataGrid<Row>({
   onGroupChange,
   columnPinning,
   onColumnPinningChange,
-  onHideColumn,
   arrivals,
   arrivalsAt,
   onAdmitArrivals,
@@ -497,6 +493,12 @@ export function DataGrid<Row>({
   const titleId = `${gridId}-title`;
 
   const [uncontrolledSort, setUncontrolledSort] = React.useState<GridSort | null>(defaultSort);
+  const [hiddenColumnKeys, setHiddenColumnKeys] = React.useState<Set<string>>(() => new Set());
+
+  const visibleColumns = React.useMemo(
+    () => columns.filter((column) => !hiddenColumnKeys.has(column.key)),
+    [columns, hiddenColumnKeys],
+  );
   const sort = sortProp !== undefined ? sortProp : uncontrolledSort;
 
   /*
@@ -513,7 +515,7 @@ export function DataGrid<Row>({
    */
   const [cursorKey, setCursorKey] = React.useState<{ row: string | null; column: string }>(() => ({
     row: null,
-    column: columns[0]?.key ?? "",
+    column: visibleColumns[0]?.key ?? "",
   }));
 
   const bodyRef = React.useRef<HTMLTableSectionElement>(null);
@@ -705,7 +707,7 @@ export function DataGrid<Row>({
     labels.forEach((label) => observer.observe(label));
 
     return () => observer.disconnect();
-  }, [columns, density]);
+  }, [visibleColumns, density]);
   const wantsFocus = React.useRef(false);
 
   /*
@@ -749,7 +751,7 @@ export function DataGrid<Row>({
 
   const selectable = Boolean(selectedKeys && onSelectionChange);
   /* More pinned columns than there are columns pins them all, not a phantom. */
-  const pinned = Math.max(0, Math.min(pinnedColumns, columns.length));
+  const pinned = Math.max(0, Math.min(pinnedColumns, visibleColumns.length));
   const selected = React.useMemo(() => selectedKeys ?? [], [selectedKeys]);
 
   /*
@@ -795,8 +797,8 @@ export function DataGrid<Row>({
       if (columnPinning !== undefined) {
         let leftRunning = selectable ? (cells[0]?.offsetWidth ?? 0) : 0;
 
-        for (let index = 0; index < columns.length; index += 1) {
-          const column = columns[index];
+        for (let index = 0; index < visibleColumns.length; index += 1) {
+          const column = visibleColumns[index];
           if (!column) continue;
 
           if (columnPinning[column.key] !== "left") continue;
@@ -806,8 +808,8 @@ export function DataGrid<Row>({
         }
         let rightRunning = 0;
 
-        for (let index = columns.length - 1; index >= 0; index -= 1) {
-          const column = columns[index];
+        for (let index = visibleColumns.length - 1; index >= 0; index -= 1) {
+          const column = visibleColumns[index];
           if (!column) continue;
 
           if (columnPinning[column.key] !== "right") continue;
@@ -847,7 +849,7 @@ export function DataGrid<Row>({
     observer.observe(head);
 
     return () => observer.disconnect();
-  }, [pinned, selectable, columns, density, columnPinning]);
+  }, [pinned, selectable, visibleColumns, density, columnPinning]);
 
   const refusal = gridCapacityRefusal(rows.length, ceiling);
 
@@ -862,12 +864,23 @@ export function DataGrid<Row>({
   const cursor = React.useMemo(() => {
     const column = Math.max(
       0,
-      columns.findIndex((entry) => entry.key === cursorKey.column),
+      visibleColumns.findIndex((entry) => entry.key === cursorKey.column),
     );
     if (cursorKey.row === null) return { row: HEADER_ROW, column };
     const row = keys.indexOf(cursorKey.row);
     return { row: row === -1 ? HEADER_ROW : row, column };
-  }, [columns, cursorKey, keys]);
+  }, [visibleColumns, cursorKey, keys]);
+
+  React.useEffect(() => {
+    if (visibleColumns.some((column) => column.key === cursorKey.column)) {
+      return;
+    }
+
+    setCursorKey((current) => ({
+      ...current,
+      column: visibleColumns[0]?.key ?? "",
+    }));
+  }, [visibleColumns, cursorKey.column]);
 
   /*
    * Every absence reason actually present, in column order.
@@ -879,7 +892,7 @@ export function DataGrid<Row>({
   const absenceNotes = React.useMemo(() => {
     const seen = new Map<string, string>();
     for (const row of ordered) {
-      for (const column of columns) {
+      for (const column of visibleColumns) {
         const value = column.value(row);
         if (!isGridAbsent(value)) continue;
         const detail = gridAbsenceDetail(value);
@@ -888,11 +901,12 @@ export function DataGrid<Row>({
       }
     }
     return [...seen.values()];
-  }, [columns, ordered]);
+  }, [visibleColumns, ordered]);
 
   const { marks, notes } = React.useMemo(
-    () => (footer ? collectFootnotes(columns, absenceNotes) : { marks: EMPTY_MARKS, notes: [] }),
-    [absenceNotes, columns, footer],
+    () =>
+      footer ? collectFootnotes(visibleColumns, absenceNotes) : { marks: EMPTY_MARKS, notes: [] },
+    [absenceNotes, visibleColumns, footer],
   );
 
   const focused = cursor.row >= 0 ? ordered[cursor.row] : undefined;
@@ -938,10 +952,10 @@ export function DataGrid<Row>({
       wantsFocus.current = true;
       setCursorKey({
         row: next.row === HEADER_ROW ? null : (keys[next.row] ?? null),
-        column: columns[next.column]?.key ?? columns[0]?.key ?? "",
+        column: visibleColumns[next.column]?.key ?? visibleColumns[0]?.key ?? "",
       });
     },
-    [columns, keys],
+    [visibleColumns, keys],
   );
 
   const applySort = React.useCallback(
@@ -978,7 +992,7 @@ export function DataGrid<Row>({
       const next = moveGridCursor(
         cursor,
         event.key,
-        { rows: ordered.length, columns: columns.length },
+        { rows: ordered.length, columns: visibleColumns.length },
         { ctrl: event.ctrlKey, meta: event.metaKey },
       );
       if (!next) return;
@@ -987,7 +1001,7 @@ export function DataGrid<Row>({
       event.preventDefault();
       place(next);
     },
-    [columns.length, cursor, onRowActivate, ordered, place],
+    [visibleColumns.length, cursor, onRowActivate, ordered, place],
   );
 
   /*
@@ -1060,15 +1074,15 @@ export function DataGrid<Row>({
 
   const leftPinnedKeys =
     columnPinning === undefined
-      ? columns.slice(0, pinned).map((column) => column.key)
-      : columns
+      ? visibleColumns.slice(0, pinned).map((column) => column.key)
+      : visibleColumns
           .filter((column) => columnPinning[column.key] === "left")
           .map((column) => column.key);
 
   const rightPinnedKeys =
     columnPinning === undefined
       ? []
-      : columns
+      : visibleColumns
           .filter((column) => columnPinning[column.key] === "right")
           .map((column) => column.key);
 
@@ -1104,7 +1118,7 @@ export function DataGrid<Row>({
 
   const canPin = Boolean(menuColumn?.pinnable);
 
-  const canHide = Boolean(menuColumn?.hideable);
+  const canHide = Boolean(menuColumn?.hideable && visibleColumns.length > 1);
   const menuSortDirection =
     menuSort?.direction ?? (sort?.key === menuColumn?.key ? sort?.direction : undefined);
 
@@ -1280,7 +1294,7 @@ export function DataGrid<Row>({
              not known", which is the honest value when the source will not
              say. */
           aria-rowcount={coverage.total === "unknown" ? -1 : coverage.total + 1}
-          aria-colcount={columns.length + (selectable ? 1 : 0)}
+          aria-colcount={visibleColumns.length + (selectable ? 1 : 0)}
           aria-multiselectable={selectable ? true : undefined}
           onKeyDown={onKeyDown}
         >
@@ -1319,7 +1333,7 @@ export function DataGrid<Row>({
                   </label>
                 </th>
               ) : null}
-              {columns.map((column, index) => {
+              {visibleColumns.map((column, index) => {
                 const active = sort?.key === column.key;
                 const mark = marks.get(column.key);
                 const tab = cursor.row === HEADER_ROW && cursor.column === index ? 0 : -1;
@@ -1478,7 +1492,10 @@ export function DataGrid<Row>({
             */}
             {ordered.length === 0 ? (
               <tr role="row" aria-rowindex={2}>
-                <td className="zb-grid__emptycell" colSpan={columns.length + (selectable ? 1 : 0)}>
+                <td
+                  className="zb-grid__emptycell"
+                  colSpan={visibleColumns.length + (selectable ? 1 : 0)}
+                >
                   {empty !== undefined && empty !== null ? (
                     <div
                       className="zb-grid__emptycontent"
@@ -1500,7 +1517,10 @@ export function DataGrid<Row>({
             ) : null}
             {bodyStatus !== undefined && bodyStatus !== null ? (
               <tr role="row">
-                <td className="zb-grid__emptycell" colSpan={columns.length + (selectable ? 1 : 0)}>
+                <td
+                  className="zb-grid__emptycell"
+                  colSpan={visibleColumns.length + (selectable ? 1 : 0)}
+                >
                   <div className="zb-grid__emptycontent">{bodyStatus}</div>
                 </td>
               </tr>
@@ -1545,7 +1565,7 @@ export function DataGrid<Row>({
                       </label>
                     </td>
                   ) : null}
-                  {columns.map((column, index) => {
+                  {visibleColumns.map((column, index) => {
                     const value = column.value(row);
                     const tab = current && cursor.column === index ? 0 : -1;
                     return (
@@ -1772,9 +1792,19 @@ export function DataGrid<Row>({
                     role="menuitem"
                     className="zb-menu__item"
                     onClick={() => {
-                      if (menuColumn) {
-                        onHideColumn?.(menuColumn.key);
+                      if (!menuColumn || !menuColumn.hideable || visibleColumns.length <= 1) {
+                        return;
                       }
+
+                      if (cursorKey.column === menuColumn.key) {
+                        wantsFocus.current = true;
+                      }
+
+                      setHiddenColumnKeys((current) => {
+                        const next = new Set(current);
+                        next.add(menuColumn.key);
+                        return next;
+                      });
                     }}
                   >
                     <EyeOff size={16} strokeWidth={1.8} />

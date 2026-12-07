@@ -707,10 +707,79 @@ describe("committed multi-column sorting", () => {
     expect(onColumnPinningChange).toHaveBeenLastCalledWith({});
   });
 
-  it("requests the host to hide the selected column", async () => {
+  it("hides the selected column internally", async () => {
     const user = userEvent.setup();
-    const onHideColumn = vi.fn();
 
+    const columns: DataGridColumn<CaseloadRow>[] = [...COLUMNS.map((column) => ({ ...column }))];
+
+    const clientColumn = columns.find((column) => column.key === "name");
+    if (!clientColumn) {
+      throw new Error("Expected the Client column to exist in the test fixture");
+    }
+    clientColumn.hideable = true;
+
+    render(<DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />);
+
+    expect(screen.getByRole("columnheader", { name: /Client/ })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: /MRN/ })).toBeTruthy();
+
+    const grid = screen.getByRole("grid");
+    const firstDataRow = screen.getAllByRole("row")[1]!;
+
+    expect(grid).toHaveAttribute("aria-colcount", String(columns.length));
+    expect(within(firstDataRow).getAllByRole("gridcell")).toHaveLength(columns.length);
+
+    fireEvent.contextMenu(screen.getByRole("columnheader", { name: /Client/ }), {
+      clientX: 100,
+      clientY: 100,
+    });
+
+    await user.click(screen.getByRole("menuitem", { name: "Hide column" }));
+
+    expect(screen.queryByRole("columnheader", { name: /Client/ })).toBeNull();
+    expect(screen.getByRole("columnheader", { name: /MRN/ })).toBeTruthy();
+
+    expect(grid).toHaveAttribute("aria-colcount", String(columns.length - 1));
+    expect(within(firstDataRow).getAllByRole("gridcell")).toHaveLength(columns.length - 1);
+  });
+
+  it("moves focus when the currently focused column is hidden", async () => {
+    const user = userEvent.setup();
+
+    const columns: DataGridColumn<CaseloadRow>[] = COLUMNS.map((column) => ({
+      ...column,
+    }));
+
+    const clientColumn = columns.find((column) => column.key === "name");
+    if (!clientColumn) {
+      throw new Error("Expected the Client column to exist in the test fixture");
+    }
+    clientColumn.hideable = true;
+
+    render(<DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />);
+
+    const firstDataRow = screen.getAllByRole("row")[1]!;
+    const expectedMrn = within(firstDataRow).getAllByRole("gridcell")[1]!.textContent;
+    const clientCell = screen.getAllByRole("gridcell")[0]!;
+    await user.click(clientCell);
+
+    expect(document.activeElement).toBe(clientCell);
+
+    fireEvent.contextMenu(screen.getByRole("columnheader", { name: /Client/ }), {
+      clientX: 100,
+      clientY: 100,
+    });
+
+    await user.click(screen.getByRole("menuitem", { name: "Hide column" }));
+
+    const focused = document.activeElement as HTMLElement;
+
+    expect(focused).toHaveAttribute("data-zb-cell");
+    expect(focused).toHaveAttribute("data-zb-col", "0");
+    expect(focused.textContent).toBe(expectedMrn);
+  });
+
+  it("does not allow hiding the last visible column", async () => {
     const columns: DataGridColumn<CaseloadRow>[] = [
       {
         key: "program",
@@ -721,21 +790,16 @@ describe("committed multi-column sorting", () => {
       },
     ];
 
-    render(
-      <DataGrid
-        {...base}
-        columns={columns}
-        coverage={CASELOAD_COVERAGE}
-        onHideColumn={onHideColumn}
-      />,
-    );
+    render(<DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />);
 
+    expect(screen.getByRole("columnheader", { name: /Program/ })).toBeTruthy();
+
+    // The last visible column should not offer a Hide column action.
     const header = screen.getByRole("columnheader", { name: /Program/ });
     fireEvent.contextMenu(header, { clientX: 100, clientY: 100 });
 
-    await user.click(screen.getByRole("menuitem", { name: "Hide column" }));
-
-    expect(onHideColumn).toHaveBeenCalledWith("program");
+    expect(screen.queryByRole("menuitem", { name: "Hide column" })).toBeNull();
+    expect(screen.getByRole("columnheader", { name: /Program/ })).toBeTruthy();
   });
 });
 
