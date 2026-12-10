@@ -10,11 +10,17 @@
  * cheapest to keep true.
  */
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectStatedInWords, itMeetsTheContract } from "../../../test/contract";
-import { DataGrid, type DataGridColumn } from "./data-grid";
+import {
+  DataGrid,
+  type DataGridColumn,
+  type DataGridSearchConfig,
+  type DataGridSearchRequest,
+  type DataGridSearchScopeConfig,
+} from "./data-grid";
 import {
   ARRIVALS,
   DISENGAGEMENT,
@@ -800,6 +806,391 @@ describe("committed multi-column sorting", () => {
 
     expect(screen.queryByRole("menuitem", { name: "Hide column" })).toBeNull();
     expect(screen.getByRole("columnheader", { name: /Program/ })).toBeTruthy();
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Manage columns                                                      */
+/* ------------------------------------------------------------------ */
+
+describe("manage columns", () => {
+  const columns: DataGridColumn<CaseloadRow>[] = COLUMNS.map((column) => ({
+    ...column,
+    hideable: column.key === "name" || column.key === "cssrs",
+  }));
+  it("does not render the trigger when no columns are hideable", () => {
+    render(
+      <DataGrid
+        {...base}
+        columns={columns.map((column) => ({
+          ...column,
+          hideable: false,
+        }))}
+        coverage={CASELOAD_COVERAGE}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: /Manage columns/i })).toBeNull();
+  });
+
+  it("opens the dialog and focuses the search input", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />);
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Manage columns",
+    });
+
+    expect(dialog).toBeTruthy();
+
+    expect(
+      within(dialog).getByRole("searchbox", {
+        name: "Search columns",
+      }),
+    ).toHaveFocus();
+  });
+
+  it("lists only columns that can be hidden", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />);
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    const dialog = screen.getByRole("dialog");
+
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
+
+    expect(within(dialog).getByRole("checkbox", { name: "Client" })).toBeChecked();
+
+    expect(within(dialog).getByRole("checkbox", { name: "Risk screen" })).toBeChecked();
+
+    expect(within(dialog).queryByRole("checkbox", { name: "MRN" })).toBeNull();
+  });
+
+  it("searches hideable columns by their header", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />);
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    const dialog = screen.getByRole("dialog");
+    const search = within(dialog).getByRole("searchbox");
+
+    await user.type(search, "RISK");
+
+    expect(within(dialog).getByRole("checkbox", { name: "Risk screen" })).toBeTruthy();
+
+    expect(within(dialog).queryByRole("checkbox", { name: "Client" })).toBeNull();
+
+    await user.clear(search);
+
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
+  });
+
+  it("hides and restores columns using the internal visibility state", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />);
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    const dialog = screen.getByRole("dialog");
+
+    await user.click(within(dialog).getByRole("checkbox", { name: "Client" }));
+
+    expect(screen.queryByRole("columnheader", { name: /Client/ })).toBeNull();
+
+    const hiddenCheckbox = within(dialog).getByRole("checkbox", {
+      name: "Client",
+    });
+
+    expect(hiddenCheckbox).not.toBeChecked();
+    expect(hiddenCheckbox).toHaveFocus();
+
+    await user.click(hiddenCheckbox);
+
+    expect(screen.getByRole("columnheader", { name: /Client/ })).toBeTruthy();
+
+    expect(within(dialog).getByRole("checkbox", { name: "Client" })).toBeChecked();
+  });
+
+  it("shares column visibility with the header context menu", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />);
+
+    fireEvent.contextMenu(screen.getByRole("columnheader", { name: /Client/ }), {
+      clientX: 100,
+      clientY: 100,
+    });
+
+    await user.click(screen.getByRole("menuitem", { name: "Hide column" }));
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    const dialog = screen.getByRole("dialog");
+
+    const checkbox = within(dialog).getByRole("checkbox", {
+      name: "Client",
+    });
+
+    expect(checkbox).not.toBeChecked();
+
+    await user.click(checkbox);
+
+    expect(screen.getByRole("columnheader", { name: /Client/ })).toBeTruthy();
+  });
+
+  it("restores all hidden columns", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />);
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    const dialog = screen.getByRole("dialog");
+
+    await user.click(within(dialog).getByRole("checkbox", { name: "Client" }));
+
+    await user.click(within(dialog).getByRole("checkbox", { name: "Risk screen" }));
+
+    const restore = within(dialog).getByRole("button", {
+      name: "Restore all",
+    });
+
+    expect(restore).toBeEnabled();
+
+    await user.click(restore);
+
+    expect(within(dialog).getByRole("checkbox", { name: "Client" })).toBeChecked();
+
+    expect(within(dialog).getByRole("checkbox", { name: "Risk screen" })).toBeChecked();
+
+    expect(restore).toBeDisabled();
+
+    expect(within(dialog).getByRole("searchbox")).toHaveFocus();
+
+    expect(screen.getByRole("columnheader", { name: /Client/ })).toBeTruthy();
+
+    expect(screen.getByRole("columnheader", { name: /Risk screen/ })).toBeTruthy();
+  });
+
+  it("prevents hiding the last visible column", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <DataGrid
+        {...base}
+        columns={[
+          {
+            key: "program",
+            header: "Program",
+            kind: "text",
+            value: (row) => row.program,
+            hideable: true,
+          },
+        ]}
+        coverage={CASELOAD_COVERAGE}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    const dialog = screen.getByRole("dialog");
+
+    const checkbox = within(dialog).getByRole("checkbox", {
+      name: "Program",
+    });
+
+    expect(checkbox).toBeChecked();
+    expect(checkbox).toBeDisabled();
+
+    expect(screen.getByRole("columnheader", { name: /Program/ })).toBeTruthy();
+  });
+
+  it("shows a previously hidden column when it becomes non-hideable", async () => {
+    const user = userEvent.setup();
+
+    const { rerender } = render(
+      <DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    const dialog = screen.getByRole("dialog");
+
+    await user.click(within(dialog).getByRole("checkbox", { name: "Client" }));
+
+    expect(screen.queryByRole("columnheader", { name: /Client/ })).toBeNull();
+
+    await user.click(within(dialog).getByRole("button", { name: "Close manage columns" }));
+
+    rerender(
+      <DataGrid
+        {...base}
+        columns={columns.map((column) =>
+          column.key === "name" ? { ...column, hideable: false } : column,
+        )}
+        coverage={CASELOAD_COVERAGE}
+      />,
+    );
+
+    expect(screen.getByRole("columnheader", { name: /Client/ })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    expect(
+      within(screen.getByRole("dialog")).queryByRole("checkbox", {
+        name: "Client",
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps at least one column visible when the column configuration changes", async () => {
+    const user = userEvent.setup();
+
+    const { rerender } = render(
+      <DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    const dialog = screen.getByRole("dialog");
+
+    await user.click(within(dialog).getByRole("checkbox", { name: "Client" }));
+
+    await user.click(within(dialog).getByRole("checkbox", { name: "Risk screen" }));
+
+    await user.click(within(dialog).getByRole("button", { name: "Close manage columns" }));
+
+    rerender(
+      <DataGrid
+        {...base}
+        columns={columns.filter((column) => column.hideable)}
+        coverage={CASELOAD_COVERAGE}
+      />,
+    );
+
+    expect(screen.getByRole("columnheader", { name: /Client/ })).toBeTruthy();
+
+    expect(screen.queryByRole("columnheader", { name: /Risk screen/ })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    const updatedDialog = screen.getByRole("dialog");
+
+    const clientCheckbox = within(updatedDialog).getByRole("checkbox", {
+      name: "Client",
+    });
+
+    expect(clientCheckbox).toBeChecked();
+    expect(clientCheckbox).toBeDisabled();
+
+    expect(within(updatedDialog).getByRole("checkbox", { name: "Risk screen" })).not.toBeChecked();
+  });
+
+  it("restores only columns in the current configuration", async () => {
+    const user = userEvent.setup();
+
+    const { rerender } = render(
+      <DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    const dialog = screen.getByRole("dialog");
+
+    await user.click(within(dialog).getByRole("checkbox", { name: "Client" }));
+
+    await user.click(within(dialog).getByRole("checkbox", { name: "Risk screen" }));
+
+    await user.click(within(dialog).getByRole("button", { name: "Close manage columns" }));
+
+    rerender(
+      <DataGrid
+        {...base}
+        columns={columns.filter((column) => column.key !== "cssrs")}
+        coverage={CASELOAD_COVERAGE}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    const updatedDialog = screen.getByRole("dialog");
+
+    await user.click(within(updatedDialog).getByRole("button", { name: "Restore all" }));
+
+    await user.click(
+      within(updatedDialog).getByRole("button", {
+        name: "Close manage columns",
+      }),
+    );
+
+    rerender(<DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />);
+
+    expect(screen.getByRole("columnheader", { name: /Client/ })).toBeTruthy();
+
+    expect(screen.queryByRole("columnheader", { name: /Risk screen/ })).toBeNull();
+  });
+
+  it("closes on Escape and restores focus to the trigger", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />);
+
+    const trigger = screen.getByRole("button", {
+      name: /Manage columns/i,
+    });
+
+    await user.click(trigger);
+
+    const dialog = screen.getByRole("dialog");
+
+    await user.type(within(dialog).getByRole("searchbox"), "Program");
+
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(trigger).toHaveFocus();
+
+    await user.click(trigger);
+
+    expect(within(screen.getByRole("dialog")).getByRole("searchbox")).toHaveValue("");
+  });
+
+  it("keeps keyboard tab navigation inside the dialog", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />);
+
+    await user.click(screen.getByRole("button", { name: /Manage columns/i }));
+
+    const dialog = screen.getByRole("dialog");
+
+    const close = within(dialog).getByRole("button", {
+      name: "Close manage columns",
+    });
+
+    const search = within(dialog).getByRole("searchbox");
+
+    expect(search).toHaveFocus();
+
+    await user.tab({ shift: true });
+
+    expect(close).toHaveFocus();
+
+    await user.tab({ shift: true });
+
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    await user.tab();
+
+    expect(close).toHaveFocus();
   });
 });
 
@@ -1889,6 +2280,711 @@ describe("an export is an attack surface", () => {
 /* Toolbar and criteria layout                                         */
 /* ------------------------------------------------------------------ */
 
+describe("more saved views", () => {
+  const items = [
+    { key: "overview", label: "Overview" },
+    { key: "patients", label: "Patients" },
+    { key: "appointments", label: "Appointments" },
+  ];
+
+  const moreItems = [
+    { key: "follow-ups", label: "Follow-ups" },
+    { key: "reviews", label: "Reviews" },
+    { key: "restricted", label: "Restricted", disabled: true },
+  ];
+
+  function renderMoreViews(
+    overrides: Partial<NonNullable<React.ComponentProps<typeof DataGrid>["savedViews"]>> = {},
+  ) {
+    const onSelectionChange = vi.fn();
+
+    const result = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          moreItems,
+          selectedKey: "overview",
+          onSelectionChange,
+          ...overrides,
+        }}
+      />,
+    );
+
+    return { ...result, onSelectionChange };
+  }
+
+  it("does not render More when additional views are not configured", () => {
+    renderMoreViews({ moreItems: undefined });
+
+    expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
+  });
+
+  it("renders More outside the saved views tablist", () => {
+    renderMoreViews();
+
+    const trigger = screen.getByRole("button", { name: "More" });
+    const tablist = screen.getByRole("tablist", {
+      name: "Saved views",
+    });
+
+    expect(tablist).not.toContainElement(trigger);
+    expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("opens the menu and focuses the first enabled view", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    const trigger = screen.getByRole("button", { name: "More" });
+
+    await user.click(trigger);
+
+    const menu = screen.getByRole("menu", {
+      name: "More views",
+    });
+
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(trigger).toHaveAttribute("aria-controls", menu.id);
+
+    expect(
+      within(menu).getByRole("menuitemradio", {
+        name: "Follow-ups",
+      }),
+    ).toHaveFocus();
+  });
+
+  it("requests selection through the host and closes the menu", async () => {
+    const user = userEvent.setup();
+    const { onSelectionChange } = renderMoreViews();
+
+    const trigger = screen.getByRole("button", { name: "More" });
+
+    await user.click(trigger);
+
+    await user.click(screen.getByRole("menuitemradio", { name: "Reviews" }));
+
+    expect(onSelectionChange).toHaveBeenCalledTimes(1);
+    expect(onSelectionChange).toHaveBeenCalledWith("reviews");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("supports keyboard navigation and skips disabled views", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    const trigger = screen.getByRole("button", { name: "More" });
+
+    trigger.focus();
+    await user.keyboard("{ArrowDown}");
+
+    const first = screen.getByRole("menuitemradio", {
+      name: "Follow-ups",
+    });
+
+    const second = screen.getByRole("menuitemradio", {
+      name: "Reviews",
+    });
+
+    expect(first).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}");
+    expect(second).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}");
+    expect(first).toHaveFocus();
+
+    await user.keyboard("{End}");
+    expect(second).toHaveFocus();
+
+    await user.keyboard("{Home}");
+    expect(first).toHaveFocus();
+  });
+
+  it("closes on Escape and restores trigger focus", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    const trigger = screen.getByRole("button", { name: "More" });
+
+    await user.click(trigger);
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveFocus();
+  });
+
+  it("does not allow selection of a disabled view", async () => {
+    const user = userEvent.setup();
+    const { onSelectionChange } = renderMoreViews();
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    const restricted = screen.getByRole("menuitemradio", {
+      name: "Restricted",
+    });
+
+    expect(restricted).toBeDisabled();
+
+    await user.click(restricted);
+
+    expect(onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("dismisses the menu when clicking outside", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    await user.click(document.body);
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("renders the loading state", async () => {
+    const user = userEvent.setup();
+    renderMoreViews({ moreStatus: "loading" });
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    expect(screen.getByText("Loading views…")).toBeInTheDocument();
+    expect(screen.queryByRole("menuitemradio")).not.toBeInTheDocument();
+  });
+
+  it("renders the empty state", async () => {
+    const user = userEvent.setup();
+    renderMoreViews({ moreItems: [], moreStatus: "ready" });
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    expect(screen.getByText("No additional views")).toBeInTheDocument();
+  });
+
+  it("renders the error state", async () => {
+    const user = userEvent.setup();
+    renderMoreViews({ moreStatus: "error" });
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    expect(screen.getByText("Unable to load views.")).toBeInTheDocument();
+    expect(screen.queryByRole("menuitemradio")).not.toBeInTheDocument();
+  });
+});
+
+describe("saved view split save control", () => {
+  const items = [
+    { key: "overview", label: "Overview" },
+    { key: "patients", label: "Patients" },
+    { key: "appointments", label: "Appointments" },
+  ];
+
+  function renderSaveChanges(
+    overrides: Partial<
+      NonNullable<NonNullable<React.ComponentProps<typeof DataGrid>["savedViews"]>["saveChanges"]>
+    > = {},
+  ) {
+    const onSave = vi.fn();
+    const onRevert = vi.fn();
+
+    const result = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          selectedKey: "patients",
+          onSelectionChange: vi.fn(),
+          saveChanges: {
+            modified: true,
+            onSave,
+            onRevert,
+            ...overrides,
+          },
+        }}
+      />,
+    );
+
+    return { ...result, onSave, onRevert };
+  }
+
+  it("hides split save controls when the reader cannot save views", () => {
+    renderSaveChanges({ canSave: false });
+
+    expect(screen.queryByRole("group", { name: "Save view changes" })).not.toBeInTheDocument();
+
+    expect(screen.queryByRole("button", { name: "More save options" })).not.toBeInTheDocument();
+  });
+
+  it("renders additional save actions when configured by the host", async () => {
+    const user = userEvent.setup();
+
+    renderSaveChanges({
+      onSaveAsNew: vi.fn(),
+      onSaveToAnother: vi.fn(),
+    });
+
+    await user.click(screen.getByRole("button", { name: "More save options" }));
+
+    expect(screen.getByRole("menuitem", { name: "Save as new view…" })).toBeEnabled();
+
+    expect(screen.getByRole("menuitem", { name: "Save to another view…" })).toBeEnabled();
+
+    expect(screen.getByRole("menuitem", { name: "Revert changes" })).toBeEnabled();
+  });
+
+  it("requests saving as a new view through the host", async () => {
+    const user = userEvent.setup();
+    const onSaveAsNew = vi.fn();
+
+    const { onSave, onRevert } = renderSaveChanges({
+      onSaveAsNew,
+    });
+
+    await user.click(screen.getByRole("button", { name: "More save options" }));
+
+    await user.click(screen.getByRole("menuitem", { name: "Save as new view…" }));
+
+    expect(onSaveAsNew).toHaveBeenCalledTimes(1);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onRevert).not.toHaveBeenCalled();
+
+    expect(screen.queryByRole("menu", { name: "Save options" })).not.toBeInTheDocument();
+  });
+
+  it("requests saving to another view through the host", async () => {
+    const user = userEvent.setup();
+    const onSaveToAnother = vi.fn();
+
+    const { onSave, onRevert } = renderSaveChanges({
+      onSaveToAnother,
+    });
+
+    await user.click(screen.getByRole("button", { name: "More save options" }));
+
+    await user.click(screen.getByRole("menuitem", { name: "Save to another view…" }));
+
+    expect(onSaveToAnother).toHaveBeenCalledTimes(1);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onRevert).not.toHaveBeenCalled();
+
+    expect(screen.queryByRole("menu", { name: "Save options" })).not.toBeInTheDocument();
+  });
+
+  it("allows alternative save actions when the selected view is protected", async () => {
+    const user = userEvent.setup();
+
+    renderSaveChanges({
+      saveDisabled: true,
+      onSaveAsNew: vi.fn(),
+      onSaveToAnother: vi.fn(),
+    });
+
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "More save options" }));
+
+    expect(screen.getByRole("menuitem", { name: "Save as new view…" })).toBeEnabled();
+
+    expect(screen.getByRole("menuitem", { name: "Save to another view…" })).toBeEnabled();
+  });
+
+  it("disables persistence actions while offline but preserves revert", async () => {
+    const user = userEvent.setup();
+    const onSaveAsNew = vi.fn();
+    const onSaveToAnother = vi.fn();
+
+    const { onSave, onRevert } = renderSaveChanges({
+      offline: true,
+      onSaveAsNew,
+      onSaveToAnother,
+    });
+
+    const saveButton = screen.getByRole("button", {
+      name: "Save Changes",
+    });
+
+    expect(saveButton).toHaveAttribute("aria-disabled", "true");
+    expect(saveButton).not.toBeDisabled();
+
+    saveButton.focus();
+    expect(saveButton).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await user.keyboard(" ");
+    expect(saveButton).toHaveAttribute("data-grid-tooltip", "Needs a connection. You’re offline.");
+
+    await user.click(saveButton);
+
+    await user.click(screen.getByRole("button", { name: "More save options" }));
+
+    const saveAsNew = screen.getByRole("menuitem", {
+      name: "Save as new view…",
+    });
+
+    const saveToAnother = screen.getByRole("menuitem", {
+      name: "Save to another view…",
+    });
+
+    const revert = screen.getByRole("menuitem", {
+      name: "Revert changes",
+    });
+
+    expect(saveAsNew).toHaveAttribute("aria-disabled", "true");
+    expect(saveToAnother).toHaveAttribute("aria-disabled", "true");
+
+    expect(saveAsNew).not.toBeDisabled();
+    expect(saveToAnother).not.toBeDisabled();
+
+    expect(saveAsNew).toHaveAttribute("aria-description", "Needs a connection. You’re offline.");
+
+    expect(saveToAnother).toHaveAttribute(
+      "aria-description",
+      "Needs a connection. You’re offline.",
+    );
+
+    expect(revert).toBeEnabled();
+
+    await user.click(saveAsNew);
+    await user.click(saveToAnother);
+    saveAsNew.focus();
+    await user.keyboard("{Enter}");
+
+    saveToAnother.focus();
+    await user.keyboard(" ");
+
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onSaveAsNew).not.toHaveBeenCalled();
+    expect(onSaveToAnother).not.toHaveBeenCalled();
+
+    await user.click(revert);
+
+    expect(onRevert).toHaveBeenCalledTimes(1);
+  });
+
+  it("explains why a modified viewer cannot save the view", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items: [
+            {
+              key: "overview",
+              label: "Overview",
+            },
+            {
+              key: "patients",
+              label: "Patients",
+              dirty: true,
+            },
+          ],
+          selectedKey: "patients",
+          onSelectionChange: vi.fn(),
+          saveChanges: {
+            modified: true,
+            canSave: false,
+            onSave: vi.fn(),
+            onRevert: vi.fn(),
+          },
+        }}
+      />,
+    );
+
+    const patientsTab = screen.getByRole("tab", {
+      name: /Patients/,
+    });
+
+    expect(patientsTab).toHaveAttribute(
+      "data-grid-tooltip",
+      "You can change this view but not save it.",
+    );
+
+    expect(patientsTab).toHaveAttribute(
+      "aria-description",
+      "You can change this view but not save it.",
+    );
+
+    expect(screen.getByRole("tab", { name: "Overview" })).not.toHaveAttribute("aria-description");
+
+    expect(screen.queryByRole("button", { name: "Save Changes" })).not.toBeInTheDocument();
+  });
+
+  it("allows keyboard discovery of unavailable save options when offline", async () => {
+    const user = userEvent.setup();
+
+    renderSaveChanges({
+      offline: true,
+      onSaveAsNew: vi.fn(),
+      onSaveToAnother: vi.fn(),
+    });
+
+    await user.click(screen.getByRole("button", { name: "More save options" }));
+
+    const first = screen.getByRole("menuitem", {
+      name: "Save as new view…",
+    });
+
+    const second = screen.getByRole("menuitem", {
+      name: "Save to another view…",
+    });
+
+    const revert = screen.getByRole("menuitem", {
+      name: "Revert changes",
+    });
+
+    expect(first).toHaveFocus();
+    expect(first).toHaveAttribute("aria-disabled", "true");
+
+    await user.keyboard("{ArrowDown}");
+    expect(second).toHaveFocus();
+    expect(second).toHaveAttribute("aria-disabled", "true");
+
+    await user.keyboard("{ArrowDown}");
+    expect(revert).toHaveFocus();
+    expect(revert).toBeEnabled();
+
+    await user.keyboard("{ArrowDown}");
+    expect(first).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+
+    expect(screen.getByRole("button", { name: "More save options" })).toHaveFocus();
+  });
+
+  it("supports arrow keys, Home and End in the save options menu", async () => {
+    const user = userEvent.setup();
+
+    renderSaveChanges({
+      onSaveAsNew: vi.fn(),
+      onSaveToAnother: vi.fn(),
+    });
+
+    await user.click(screen.getByRole("button", { name: "More save options" }));
+
+    const first = screen.getByRole("menuitem", {
+      name: "Save as new view…",
+    });
+
+    const second = screen.getByRole("menuitem", {
+      name: "Save to another view…",
+    });
+
+    const last = screen.getByRole("menuitem", {
+      name: "Revert changes",
+    });
+
+    expect(first).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}");
+    expect(second).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}");
+    expect(last).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}");
+    expect(first).toHaveFocus();
+
+    await user.keyboard("{ArrowUp}");
+    expect(last).toHaveFocus();
+
+    await user.keyboard("{Home}");
+    expect(first).toHaveFocus();
+
+    await user.keyboard("{End}");
+    expect(last).toHaveFocus();
+  });
+
+  it("does not render save controls when the view is unchanged", () => {
+    renderSaveChanges({ modified: false });
+
+    expect(screen.queryByRole("button", { name: "Save Changes" })).not.toBeInTheDocument();
+
+    expect(screen.queryByRole("button", { name: "More save options" })).not.toBeInTheDocument();
+  });
+
+  it("renders the split control for a modified view", () => {
+    renderSaveChanges();
+
+    const group = screen.getByRole("group", {
+      name: "Save view changes",
+    });
+
+    expect(within(group).getByRole("button", { name: "Save Changes" })).toBeEnabled();
+
+    expect(
+      within(group).getByRole("button", {
+        name: "More save options",
+      }),
+    ).toBeEnabled();
+  });
+
+  it("requests saving through the host callback", async () => {
+    const user = userEvent.setup();
+    const { onSave, onRevert } = renderSaveChanges();
+
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onRevert).not.toHaveBeenCalled();
+  });
+
+  it("restores selected view focus after requesting save", async () => {
+    const user = userEvent.setup();
+    renderSaveChanges();
+
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(screen.getByRole("tab", { name: "Patients" })).toHaveFocus();
+  });
+
+  it("disables saving without disabling revert options", async () => {
+    const user = userEvent.setup();
+
+    const { onSave } = renderSaveChanges({
+      saveDisabled: true,
+      saveDisabledReason: "This view is protected.",
+    });
+
+    const saveButton = screen.getByRole("button", {
+      name: "Save Changes",
+    });
+
+    const optionsButton = screen.getByRole("button", {
+      name: "More save options",
+    });
+
+    expect(saveButton).toBeDisabled();
+    expect(saveButton).toHaveAttribute("data-grid-tooltip", "This view is protected.");
+
+    expect(optionsButton).toBeEnabled();
+
+    await user.click(saveButton);
+    expect(onSave).not.toHaveBeenCalled();
+
+    await user.click(optionsButton);
+
+    expect(screen.getByRole("menuitem", { name: "Revert changes" })).toBeEnabled();
+  });
+
+  it("opens save options and focuses the revert action", async () => {
+    const user = userEvent.setup();
+    renderSaveChanges();
+
+    const trigger = screen.getByRole("button", {
+      name: "More save options",
+    });
+
+    await user.click(trigger);
+
+    const menu = screen.getByRole("menu", {
+      name: "Save options",
+    });
+
+    expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(trigger).toHaveAttribute("aria-controls", menu.id);
+
+    expect(
+      within(menu).getByRole("menuitem", {
+        name: "Revert changes",
+      }),
+    ).toHaveFocus();
+  });
+
+  it("requests revert through the host and closes the menu", async () => {
+    const user = userEvent.setup();
+    const { onSave, onRevert } = renderSaveChanges();
+
+    await user.click(screen.getByRole("button", { name: "More save options" }));
+
+    await user.click(screen.getByRole("menuitem", { name: "Revert changes" }));
+
+    expect(onRevert).toHaveBeenCalledTimes(1);
+    expect(onSave).not.toHaveBeenCalled();
+
+    expect(screen.queryByRole("menu", { name: "Save options" })).not.toBeInTheDocument();
+
+    expect(screen.getByRole("tab", { name: "Patients" })).toHaveFocus();
+  });
+
+  it("opens save options using ArrowDown", async () => {
+    const user = userEvent.setup();
+    renderSaveChanges();
+
+    const trigger = screen.getByRole("button", {
+      name: "More save options",
+    });
+
+    trigger.focus();
+    await user.keyboard("{ArrowDown}");
+
+    expect(screen.getByRole("menuitem", { name: "Revert changes" })).toHaveFocus();
+  });
+
+  it("closes save options on Escape and restores trigger focus", async () => {
+    const user = userEvent.setup();
+    renderSaveChanges();
+
+    const trigger = screen.getByRole("button", {
+      name: "More save options",
+    });
+
+    await user.click(trigger);
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("menu", { name: "Save options" })).not.toBeInTheDocument();
+
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveFocus();
+  });
+
+  it("dismisses save options when clicking outside", async () => {
+    const user = userEvent.setup();
+    renderSaveChanges();
+
+    await user.click(screen.getByRole("button", { name: "More save options" }));
+
+    await user.click(document.body);
+
+    expect(screen.queryByRole("menu", { name: "Save options" })).not.toBeInTheDocument();
+  });
+
+  it("removes the split control when the host clears modified state", async () => {
+    const user = userEvent.setup();
+    const { rerender, onSave, onRevert } = renderSaveChanges();
+
+    await user.click(screen.getByRole("button", { name: "More save options" }));
+
+    rerender(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          selectedKey: "patients",
+          onSelectionChange: vi.fn(),
+          saveChanges: {
+            modified: false,
+            onSave,
+            onRevert,
+          },
+        }}
+      />,
+    );
+
+    expect(screen.queryByRole("group", { name: "Save view changes" })).not.toBeInTheDocument();
+
+    expect(screen.queryByRole("menu", { name: "Save options" })).not.toBeInTheDocument();
+  });
+});
+
 describe("toolbar and criteria layout", () => {
   it("renders content in all three layout regions", () => {
     render(
@@ -1957,5 +3053,6189 @@ describe("toolbar and criteria layout", () => {
     expect(view.container.querySelector(".zb-grid__toolbar")).toBeNull();
     expect(view.container.querySelector(".zb-grid__criteria")).toBeNull();
     expect(view.container.querySelector(".zb-grid__filter-panel")).toBeNull();
+  });
+});
+
+describe("saved views", () => {
+  const items = [
+    { key: "overview", label: "Overview" },
+    { key: "patients", label: "Patients" },
+    { key: "appointments", label: "Appointments" },
+  ];
+
+  it("does not render saved views without configuration", () => {
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
+
+    expect(screen.queryByRole("tablist", { name: "Saved views" })).not.toBeInTheDocument();
+  });
+
+  it("renders the configured saved views", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          selectedKey: "overview",
+          onSelectionChange: vi.fn(),
+        }}
+      />,
+    );
+
+    const tablist = screen.getByRole("tablist", {
+      name: "Saved views",
+    });
+
+    expect(within(tablist).getAllByRole("tab")).toHaveLength(3);
+  });
+
+  it("marks the controlled saved view as selected", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          selectedKey: "patients",
+          onSelectionChange: vi.fn(),
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("tab", { name: "Patients" })).toHaveAttribute("aria-selected", "true");
+
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("requests a view change without changing controlled selection", async () => {
+    const onSelectionChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          selectedKey: "overview",
+          onSelectionChange,
+        }}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("tab", { name: "Patients" }));
+
+    expect(onSelectionChange).toHaveBeenCalledWith("patients");
+
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("does not render an empty saved views region", () => {
+    const { container } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items: [],
+          selectedKey: "",
+          onSelectionChange: vi.fn(),
+        }}
+      />,
+    );
+
+    expect(container.querySelector(".zb-grid__saved-views")).not.toBeInTheDocument();
+  });
+
+  it("moves focus without selecting a view until activation", async () => {
+    const onSelectionChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          selectedKey: "overview",
+          onSelectionChange,
+        }}
+      />,
+    );
+
+    const overview = screen.getByRole("tab", { name: "Overview" });
+    const patients = screen.getByRole("tab", { name: "Patients" });
+
+    overview.focus();
+
+    await userEvent.keyboard("{ArrowRight}");
+
+    expect(patients).toHaveFocus();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+    expect(overview).toHaveAttribute("aria-selected", "true");
+
+    await userEvent.keyboard("{Enter}");
+
+    expect(onSelectionChange).toHaveBeenCalledWith("patients");
+  });
+
+  it("does not request selection of a disabled saved view", async () => {
+    const onSelectionChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items: [
+            ...items,
+            {
+              key: "restricted",
+              label: "Restricted",
+              disabled: true,
+              disabledReason: "Permission required",
+            },
+          ],
+          selectedKey: "overview",
+          onSelectionChange,
+        }}
+      />,
+    );
+
+    const restricted = screen.getByRole("tab", {
+      name: "Restricted",
+    });
+
+    expect(restricted).toHaveAttribute("aria-disabled", "true");
+
+    await userEvent.click(restricted);
+
+    expect(onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("reflects saved view selection changes from the host", () => {
+    const onSelectionChange = vi.fn();
+
+    const { rerender } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          selectedKey: "overview",
+          onSelectionChange,
+        }}
+      />,
+    );
+
+    rerender(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          selectedKey: "appointments",
+          onSelectionChange,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("tab", { name: "Appointments" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "false");
+
+    expect(onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("renders a dirty indicator for a modified saved view", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items: items.map((view) => ({
+            ...view,
+            dirty: view.key === "patients",
+          })),
+          selectedKey: "patients",
+          onSelectionChange: vi.fn(),
+        }}
+      />,
+    );
+
+    const patients = screen.getByRole("tab", {
+      name: "Patients, unsaved changes",
+    });
+
+    const overview = screen.getByRole("tab", {
+      name: "Overview",
+    });
+
+    expect(patients.querySelector('[data-zb-dot="dirty"]')).toBeInTheDocument();
+
+    expect(overview.querySelector('[data-zb-dot="dirty"]')).not.toBeInTheDocument();
+  });
+
+  it("associates saved view tabs with the shared grid panel", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          selectedKey: "overview",
+          onSelectionChange: vi.fn(),
+        }}
+      />,
+    );
+
+    const panel = screen.getByRole("tabpanel", {
+      name: "Overview",
+    });
+
+    const tabs = within(screen.getByRole("tablist", { name: "Saved views" })).getAllByRole("tab");
+
+    expect(panel.id).not.toBe("");
+
+    for (const tab of tabs) {
+      expect(tab).toHaveAttribute("aria-controls", panel.id);
+    }
+
+    expect(within(panel).getByRole("grid")).toBeInTheDocument();
+  });
+
+  it("preserves the shared panel and grid when switching saved views", () => {
+    const onSelectionChange = vi.fn();
+
+    const { rerender } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          selectedKey: "overview",
+          onSelectionChange,
+        }}
+      />,
+    );
+
+    const panel = screen.getByRole("tabpanel", {
+      name: "Overview",
+    });
+
+    const grid = within(panel).getByRole("grid");
+
+    rerender(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          selectedKey: "patients",
+          onSelectionChange,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("tabpanel", { name: "Patients" })).toBe(panel);
+
+    expect(within(panel).getByRole("grid")).toBe(grid);
+
+    expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+    expect(screen.getAllByRole("grid")).toHaveLength(1);
+  });
+});
+/* ------------------------------------------------------------------ */
+/* Search                                                              */
+/* ------------------------------------------------------------------ */
+
+describe("built-in search", () => {
+  const createSearch = (overrides: Partial<DataGridSearchConfig> = {}): DataGridSearchConfig => ({
+    debounceMs: 300,
+    onSearch: vi.fn(() => ({ total: 6 })),
+    onClear: vi.fn(),
+    ...overrides,
+  });
+
+  const openSearch = () => {
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    return screen.getByRole("textbox", { name: "Search records" });
+  };
+
+  const advanceSearchTime = async (milliseconds: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(milliseconds);
+    });
+  };
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("does not render search when it is not configured", () => {
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
+
+    expect(screen.queryByRole("button", { name: "Search" })).not.toBeInTheDocument();
+
+    expect(screen.queryByRole("textbox", { name: "Search records" })).not.toBeInTheDocument();
+  });
+
+  it("opens search and focuses the input", () => {
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch()} />);
+
+    const input = openSearch();
+
+    expect(input).toBeInTheDocument();
+    expect(input).toHaveFocus();
+    expect(input).toHaveAttribute("placeholder", "Search records...");
+  });
+
+  it("supports a custom search label and placeholder", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch({
+          label: "Search patients",
+          placeholder: "Find a patient...",
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    const input = screen.getByRole("textbox", {
+      name: "Search patients",
+    });
+
+    expect(input).toHaveAttribute("placeholder", "Find a patient...");
+    expect(input).toHaveFocus();
+  });
+
+  it("debounces search execution and submits the trimmed query", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => { total: number }>(() => ({
+      total: 6,
+    }));
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch({ onSearch })} />);
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "  test  " } });
+
+    await advanceSearchTime(299);
+
+    expect(onSearch).not.toHaveBeenCalled();
+
+    await advanceSearchTime(1);
+
+    expect(onSearch).toHaveBeenCalledTimes(1);
+
+    expect(onSearch).toHaveBeenCalledWith({
+      query: "test",
+      fields: [],
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it("executes only the latest query during the debounce interval", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => { total: number }>(() => ({
+      total: 6,
+    }));
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch({ onSearch })} />);
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "a" } });
+
+    await advanceSearchTime(150);
+
+    fireEvent.change(input, { target: { value: "alex" } });
+
+    await advanceSearchTime(299);
+
+    expect(onSearch).not.toHaveBeenCalled();
+
+    await advanceSearchTime(1);
+
+    expect(onSearch).toHaveBeenCalledTimes(1);
+
+    expect(onSearch.mock.calls[0]?.[0].query).toBe("alex");
+  });
+
+  it("aborts an active request when the query changes", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>(
+      () => new Promise<{ total: number }>(() => {}),
+    );
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch({ onSearch })} />);
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "first" } });
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(1);
+
+    const firstRequest = onSearch.mock.calls[0]![0];
+
+    expect(firstRequest.signal.aborted).toBe(false);
+
+    fireEvent.change(input, { target: { value: "second" } });
+
+    expect(firstRequest.signal.aborted).toBe(true);
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(2);
+
+    const secondRequest = onSearch.mock.calls[1]![0];
+
+    expect(secondRequest.query).toBe("second");
+    expect(secondRequest.signal.aborted).toBe(false);
+  });
+
+  it("clears the query, aborts the request and restores host data", async () => {
+    vi.useFakeTimers();
+
+    const onClear = vi.fn();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>(
+      () => new Promise<{ total: number }>(() => {}),
+    );
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch({ onSearch, onClear })}
+      />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    const request = onSearch.mock.calls[0]![0];
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear Search" }));
+
+    expect(request.signal.aborted).toBe(true);
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(input).toHaveValue("");
+    expect(input).toHaveFocus();
+  });
+
+  it("clears an active query before closing search with Escape", () => {
+    const onClear = vi.fn();
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch({ onClear })} />);
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    fireEvent.keyDown(input, { key: "Escape" });
+
+    expect(input).toHaveValue("");
+    expect(input).toHaveFocus();
+    expect(onClear).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(input, { key: "Escape" });
+
+    expect(screen.queryByRole("textbox", { name: "Search records" })).not.toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "Search" })).toHaveFocus();
+  });
+
+  it("collapses an empty search when clicking outside", () => {
+    render(
+      <>
+        <button type="button">Outside</button>
+
+        <DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch()} />
+      </>,
+    );
+
+    openSearch();
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Outside" }));
+
+    expect(screen.queryByRole("textbox", { name: "Search records" })).not.toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "Search" })).toBeInTheDocument();
+  });
+
+  it("preserves an active query when clicking outside", () => {
+    render(
+      <>
+        <button type="button">Outside</button>
+
+        <DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch()} />
+      </>,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Outside" }));
+
+    expect(input).toBeInTheDocument();
+    expect(input).toHaveValue("test");
+  });
+});
+/* ------------------------------------------------------------------ */
+/* Search scope                                                        */
+/* ------------------------------------------------------------------ */
+
+describe("built-in search scope", () => {
+  const fields = [
+    { key: "name", label: "Name" },
+    { key: "mrn", label: "MRN" },
+    { key: "program", label: "Program" },
+    { key: "risk", label: "Risk", disabled: true },
+  ];
+
+  const createScope = (
+    overrides: Partial<DataGridSearchScopeConfig> = {},
+  ): DataGridSearchScopeConfig => ({
+    fields,
+    selected: ["name", "mrn"],
+    zeroSelectedBehavior: "block",
+    onSelectionChange: vi.fn(),
+    ...overrides,
+  });
+
+  const createSearch = (
+    scope: DataGridSearchScopeConfig,
+    overrides: Partial<DataGridSearchConfig> = {},
+  ): DataGridSearchConfig => ({
+    debounceMs: 300,
+    scope,
+    onSearch: vi.fn(() => ({ total: 6 })),
+    onClear: vi.fn(),
+    ...overrides,
+  });
+
+  const openSearch = () => {
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    return screen.getByRole("textbox", { name: "Search records" });
+  };
+
+  const openSettings = () => {
+    fireEvent.click(screen.getByRole("button", { name: "Search settings" }));
+  };
+
+  const advanceSearchTime = async (milliseconds: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(milliseconds);
+    });
+  };
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("renders the configured search fields and their selection state", () => {
+    render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch(createScope())} />,
+    );
+
+    openSearch();
+    openSettings();
+
+    const scope = screen.getByRole("group", { name: "Search in" });
+
+    expect(within(scope).getByRole("checkbox", { name: "Name" })).toBeChecked();
+
+    expect(within(scope).getByRole("checkbox", { name: "MRN" })).toBeChecked();
+
+    expect(within(scope).getByRole("checkbox", { name: "Program" })).not.toBeChecked();
+
+    expect(within(scope).getByRole("checkbox", { name: "Risk (unavailable)" })).toBeDisabled();
+  });
+
+  it("does not expose search settings when only one eligible field exists", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch(
+          createScope({
+            fields: [
+              { key: "name", label: "Name" },
+              { key: "risk", label: "Risk", disabled: true },
+            ],
+            selected: ["name"],
+          }),
+        )}
+      />,
+    );
+
+    openSearch();
+
+    expect(screen.queryByRole("button", { name: "Search settings" })).not.toBeInTheDocument();
+  });
+
+  it("notifies the host when an eligible field is selected", () => {
+    const onSelectionChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch(createScope({ onSelectionChange }))}
+      />,
+    );
+
+    openSearch();
+    openSettings();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Program" }));
+
+    expect(onSelectionChange).toHaveBeenCalledTimes(1);
+
+    expect(onSelectionChange).toHaveBeenCalledWith(["name", "mrn", "program"]);
+  });
+
+  it("prevents deselecting the final eligible field under the block policy", () => {
+    const onSelectionChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch(
+          createScope({
+            selected: ["name"],
+            onSelectionChange,
+          }),
+        )}
+      />,
+    );
+
+    openSearch();
+    openSettings();
+
+    const name = screen.getByRole("checkbox", { name: "Name" });
+
+    expect(name).toBeChecked();
+    expect(name).toBeDisabled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("allows deselecting the final field under the allow policy", () => {
+    const onSelectionChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch(
+          createScope({
+            selected: ["name"],
+            zeroSelectedBehavior: "allow",
+            onSelectionChange,
+          }),
+        )}
+      />,
+    );
+
+    openSearch();
+    openSettings();
+
+    const name = screen.getByRole("checkbox", { name: "Name" });
+
+    expect(name).not.toBeDisabled();
+
+    fireEvent.click(name);
+
+    expect(onSelectionChange).toHaveBeenCalledWith([]);
+  });
+
+  it("excludes disabled, unknown and duplicate fields from search requests", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => { total: number }>(() => ({
+      total: 6,
+    }));
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch(
+          createScope({
+            selected: ["name", "risk", "unknown", "name", "mrn"],
+          }),
+          { onSearch },
+        )}
+      />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(1);
+
+    expect(onSearch).toHaveBeenCalledWith({
+      query: "test",
+      fields: ["name", "mrn"],
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it("uses eligible fallback fields under the default policy", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => { total: number }>(() => ({
+      total: 6,
+    }));
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch(
+          createScope({
+            selected: [],
+            zeroSelectedBehavior: "default",
+            defaultSelected: ["mrn", "risk", "unknown", "mrn"],
+          }),
+          { onSearch },
+        )}
+      />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(1);
+
+    expect(onSearch.mock.calls[0]?.[0].fields).toEqual(["mrn"]);
+  });
+
+  it("does not execute a search when the block policy has no eligible selection", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => { total: number }>(() => ({
+      total: 6,
+    }));
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch(
+          createScope({
+            selected: ["risk", "unknown"],
+            zeroSelectedBehavior: "block",
+          }),
+          { onSearch },
+        )}
+      />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).not.toHaveBeenCalled();
+
+    expect(screen.getByText("No permitted search fields are available.")).toBeInTheDocument();
+  });
+
+  it("reruns an active search when scope selection changes and rerun is enabled", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => { total: number }>(() => ({
+      total: 6,
+    }));
+
+    const scope = createScope({
+      selected: ["name"],
+      rerunOnSelectionChange: true,
+    });
+
+    const { rerender } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch(scope, { onSearch })}
+      />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(1);
+    expect(onSearch.mock.calls[0]?.[0].fields).toEqual(["name"]);
+
+    rerender(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch({ ...scope, selected: ["mrn"] }, { onSearch })}
+      />,
+    );
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(2);
+    expect(onSearch.mock.calls[1]?.[0].fields).toEqual(["mrn"]);
+    expect(input).toHaveValue("test");
+  });
+
+  it("does not rerun an active search when scope rerun is disabled", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => { total: number }>(() => ({
+      total: 6,
+    }));
+
+    const scope = createScope({
+      selected: ["name"],
+      rerunOnSelectionChange: false,
+    });
+
+    const { rerender } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch(scope, { onSearch })}
+      />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch({ ...scope, selected: ["mrn"] }, { onSearch })}
+      />,
+    );
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(input, { target: { value: "updated" } });
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(2);
+    expect(onSearch.mock.calls[1]?.[0].fields).toEqual(["mrn"]);
+  });
+});
+/* ------------------------------------------------------------------ */
+/* Search result states                                                */
+/* ------------------------------------------------------------------ */
+
+describe("built-in search result states", () => {
+  const createSearch = (overrides: Partial<DataGridSearchConfig> = {}): DataGridSearchConfig => ({
+    debounceMs: 300,
+    onSearch: vi.fn(() => ({ total: 6 })),
+    onClear: vi.fn(),
+    ...overrides,
+  });
+
+  const openSearch = () => {
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    return screen.getByRole("textbox", { name: "Search records" });
+  };
+
+  const advanceSearchTime = async (milliseconds: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(milliseconds);
+    });
+  };
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("shows initial loading and marks the grid as busy", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>(
+      () => new Promise<{ total: number }>(() => {}),
+    );
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch({ onSearch })} />);
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    expect(screen.getByText("Searching Records...")).toBeInTheDocument();
+
+    expect(screen.getByRole("grid")).toHaveAttribute("aria-busy", "true");
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(1);
+
+    expect(screen.getByText("Searching Records...")).toBeInTheDocument();
+  });
+
+  it("suppresses unsearched records and unknown coverage during initial loading", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch()} />);
+
+    const grid = screen.getByRole("grid");
+
+    expect(within(grid).getAllByRole("gridcell").length).toBeGreaterThan(1);
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    expect(grid).toHaveAttribute("aria-rowcount", "-1");
+
+    expect(within(grid).queryAllByRole("gridcell")).toHaveLength(0);
+
+    expect(
+      within(grid).getByRole("cell", {
+        name: /Searching Records/,
+      }),
+    ).toBeInTheDocument();
+
+    expect(within(grid).getByText("Searching Records...")).toBeInTheDocument();
+  });
+
+  it("clears the loading state after a successful search", async () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch()} />);
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    expect(screen.queryByText("Searching Records...")).not.toBeInTheDocument();
+
+    expect(screen.getByRole("grid")).not.toHaveAttribute("aria-busy", "true");
+  });
+
+  it("announces the matching record count after success", async () => {
+    vi.useFakeTimers();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={{ ...CASELOAD_COVERAGE, noun: "clients" }}
+        search={createSearch()}
+      />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    expect(screen.getByText("6 matching clients found.")).toBeInTheDocument();
+  });
+
+  it("shows a recoverable error when the initial search fails", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi
+      .fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>()
+      .mockRejectedValue(new Error("Network unavailable"));
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch({ onSearch })} />);
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    expect(screen.getByText("Search Could Not Be Completed")).toBeInTheDocument();
+
+    expect(
+      screen.getByText("Search could not be completed. Please try again."),
+    ).toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+
+    expect(screen.getByRole("grid")).not.toHaveAttribute("aria-busy", "true");
+
+    expect(screen.queryByText("Network unavailable")).not.toBeInTheDocument();
+  });
+
+  it("retries the same query and clears the error after success", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi
+      .fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>()
+      .mockRejectedValueOnce(new Error("Network unavailable"))
+      .mockResolvedValueOnce({ total: 6 });
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch({ onSearch })} />);
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(2);
+
+    expect(onSearch.mock.calls[1]?.[0].query).toBe("test");
+
+    expect(input).toHaveValue("test");
+
+    expect(screen.queryByText("Search Could Not Be Completed")).not.toBeInTheDocument();
+
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  it("retains successful results when a subsequent search fails", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi
+      .fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>()
+      .mockResolvedValueOnce({ total: 6 })
+      .mockRejectedValueOnce(new Error("Network unavailable"));
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch({ onSearch })} />);
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "first" } });
+
+    await advanceSearchTime(300);
+
+    const grid = screen.getByRole("grid");
+
+    const firstCell = within(grid).getAllByRole("gridcell")[0]!;
+
+    fireEvent.change(input, { target: { value: "second" } });
+
+    expect(firstCell).toBeInTheDocument();
+
+    await advanceSearchTime(300);
+
+    expect(firstCell).toBeInTheDocument();
+
+    expect(screen.getByText(/Previous results are still shown\./)).toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("shows no matching records after a successful empty search", async () => {
+    vi.useFakeTimers();
+
+    const search = createSearch({
+      onSearch: vi.fn(() => ({ total: 0 })),
+    });
+
+    const { rerender } = render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} search={search} />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, {
+      target: { value: "no-matching-record" },
+    });
+
+    rerender(
+      <DataGrid
+        {...base}
+        rows={[]}
+        coverage={{ shown: 0, total: 0, noun: "clients" }}
+        search={search}
+      />,
+    );
+
+    await advanceSearchTime(300);
+
+    expect(screen.getByText("No Matching Records")).toBeInTheDocument();
+
+    expect(
+      screen.getByText("Try a different search term or broaden your search."),
+    ).toBeInTheDocument();
+
+    expect(screen.getByText("0 matching clients found.")).toBeInTheDocument();
+  });
+
+  it("clears an empty search result and restores host records", async () => {
+    vi.useFakeTimers();
+
+    const onClear = vi.fn();
+
+    const search = createSearch({
+      onSearch: vi.fn(() => ({ total: 0 })),
+      onClear,
+    });
+
+    const { rerender } = render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} search={search} />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, {
+      target: { value: "no-matching-record" },
+    });
+
+    rerender(
+      <DataGrid
+        {...base}
+        rows={[]}
+        coverage={{ shown: 0, total: 0, noun: "clients" }}
+        search={search}
+      />,
+    );
+
+    await advanceSearchTime(300);
+
+    const grid = screen.getByRole("grid");
+
+    fireEvent.click(within(grid).getByRole("button", { name: "Clear Search" }));
+
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(input).toHaveValue("");
+    expect(input).toHaveFocus();
+
+    rerender(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={search} />);
+
+    expect(screen.queryByText("No Matching Records")).not.toBeInTheDocument();
+
+    expect(within(grid).getAllByRole("gridcell").length).toBeGreaterThan(1);
+  });
+});
+/* ------------------------------------------------------------------ */
+/* Search request lifecycle                                            */
+/* ------------------------------------------------------------------ */
+
+describe("built-in search request lifecycle", () => {
+  const createSearch = (overrides: Partial<DataGridSearchConfig> = {}): DataGridSearchConfig => ({
+    debounceMs: 300,
+    onSearch: vi.fn(() => ({ total: 6 })),
+    onClear: vi.fn(),
+    ...overrides,
+  });
+
+  const openSearch = () => {
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    return screen.getByRole("textbox", { name: "Search records" });
+  };
+
+  const advanceSearchTime = async (milliseconds: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(milliseconds);
+    });
+  };
+
+  const deferredSearch = () => {
+    let resolve!: (result: { total: number }) => void;
+    let reject!: (error: Error) => void;
+
+    const promise = new Promise<{ total: number }>((resolvePromise, rejectPromise) => {
+      resolve = resolvePromise;
+      reject = rejectPromise;
+    });
+
+    return { promise, resolve, reject };
+  };
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("ignores a late successful response from an obsolete request", async () => {
+    vi.useFakeTimers();
+
+    const first = deferredSearch();
+    const second = deferredSearch();
+
+    const onSearch = vi
+      .fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={{ ...CASELOAD_COVERAGE, noun: "clients" }}
+        search={createSearch({ onSearch })}
+      />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "first" } });
+
+    await advanceSearchTime(300);
+
+    fireEvent.change(input, { target: { value: "second" } });
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(2);
+    expect(onSearch.mock.calls[0]![0].signal.aborted).toBe(true);
+
+    await act(async () => {
+      second.resolve({ total: 6 });
+    });
+
+    expect(screen.getByText("6 matching clients found.")).toBeInTheDocument();
+
+    await act(async () => {
+      first.resolve({ total: 99 });
+    });
+
+    expect(screen.getByText("6 matching clients found.")).toBeInTheDocument();
+
+    expect(screen.queryByText("99 matching clients found.")).not.toBeInTheDocument();
+  });
+
+  it("ignores a late error from an obsolete request", async () => {
+    vi.useFakeTimers();
+
+    const first = deferredSearch();
+    const second = deferredSearch();
+
+    const onSearch = vi
+      .fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={{ ...CASELOAD_COVERAGE, noun: "clients" }}
+        search={createSearch({ onSearch })}
+      />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "first" } });
+
+    await advanceSearchTime(300);
+
+    fireEvent.change(input, { target: { value: "second" } });
+
+    await advanceSearchTime(300);
+
+    await act(async () => {
+      first.reject(new Error("Obsolete request failed"));
+    });
+
+    expect(screen.queryByText("Search Could Not Be Completed")).not.toBeInTheDocument();
+
+    expect(screen.getByRole("grid")).toHaveAttribute("aria-busy", "true");
+
+    await act(async () => {
+      second.resolve({ total: 6 });
+    });
+
+    expect(screen.getByText("6 matching clients found.")).toBeInTheDocument();
+
+    expect(screen.getByRole("grid")).not.toHaveAttribute("aria-busy", "true");
+  });
+
+  it("ignores a response that arrives after clearing search", async () => {
+    vi.useFakeTimers();
+
+    const pending = deferredSearch();
+    const onClear = vi.fn();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>(
+      () => pending.promise,
+    );
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={{ ...CASELOAD_COVERAGE, noun: "clients" }}
+        search={createSearch({ onSearch, onClear })}
+      />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear Search" }));
+
+    await act(async () => {
+      pending.resolve({ total: 99 });
+    });
+
+    expect(onSearch.mock.calls[0]![0].signal.aborted).toBe(true);
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(input).toHaveValue("");
+
+    expect(screen.queryByText("99 matching clients found.")).not.toBeInTheDocument();
+
+    expect(screen.getByRole("grid")).not.toHaveAttribute("aria-busy", "true");
+  });
+
+  it("cancels an active request when search permissions change", async () => {
+    vi.useFakeTimers();
+
+    const first = deferredSearch();
+    const second = deferredSearch();
+    const onClear = vi.fn();
+
+    const onSearch = vi
+      .fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    const scope: DataGridSearchScopeConfig = {
+      fields: [
+        { key: "name", label: "Name" },
+        { key: "mrn", label: "MRN" },
+      ],
+      selected: ["name", "mrn"],
+      zeroSelectedBehavior: "block",
+      rerunOnSelectionChange: false,
+      onSelectionChange: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <DataGrid
+        {...base}
+        coverage={{ ...CASELOAD_COVERAGE, noun: "clients" }}
+        search={createSearch({ scope, onSearch, onClear })}
+      />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    expect(onSearch.mock.calls[0]![0].fields).toEqual(["name", "mrn"]);
+
+    rerender(
+      <DataGrid
+        {...base}
+        coverage={{ ...CASELOAD_COVERAGE, noun: "clients" }}
+        search={createSearch({
+          onSearch,
+          onClear,
+          scope: {
+            ...scope,
+            fields: [
+              { key: "name", label: "Name" },
+              { key: "mrn", label: "MRN", disabled: true },
+            ],
+          },
+        })}
+      />,
+    );
+
+    expect(onSearch.mock.calls[0]![0].signal.aborted).toBe(true);
+    expect(onClear).toHaveBeenCalledTimes(1);
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(2);
+    expect(onSearch.mock.calls[1]![0].fields).toEqual(["name"]);
+
+    await act(async () => {
+      first.resolve({ total: 99 });
+    });
+
+    expect(screen.queryByText("99 matching clients found.")).not.toBeInTheDocument();
+
+    await act(async () => {
+      second.resolve({ total: 6 });
+    });
+
+    expect(screen.getByText("6 matching clients found.")).toBeInTheDocument();
+  });
+
+  it("invalidates previous successful results when permissions are revoked", async () => {
+    vi.useFakeTimers();
+
+    const pending = deferredSearch();
+    const onClear = vi.fn();
+
+    const onSearch = vi
+      .fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>()
+      .mockResolvedValueOnce({ total: 6 })
+      .mockReturnValueOnce(pending.promise);
+
+    const scope: DataGridSearchScopeConfig = {
+      fields: [
+        { key: "name", label: "Name" },
+        { key: "mrn", label: "MRN" },
+      ],
+      selected: ["name", "mrn"],
+      zeroSelectedBehavior: "block",
+      onSelectionChange: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch({ scope, onSearch, onClear })}
+      />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    const grid = screen.getByRole("grid");
+
+    expect(within(grid).getAllByRole("gridcell").length).toBeGreaterThan(0);
+
+    rerender(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch({
+          onSearch,
+          onClear,
+          scope: {
+            ...scope,
+            fields: [
+              { key: "name", label: "Name" },
+              { key: "mrn", label: "MRN", disabled: true },
+            ],
+          },
+        })}
+      />,
+    );
+
+    expect(onClear).toHaveBeenCalledTimes(1);
+
+    expect(within(grid).queryAllByRole("gridcell")).toHaveLength(0);
+
+    expect(grid).toHaveAttribute("aria-rowcount", "-1");
+
+    expect(within(grid).getByText("Searching Records...")).toBeInTheDocument();
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(2);
+    expect(onSearch.mock.calls[1]![0].fields).toEqual(["name"]);
+  });
+
+  it("resets search and aborts the request when switching saved views", async () => {
+    vi.useFakeTimers();
+
+    const pending = deferredSearch();
+    const onClear = vi.fn();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>(
+      () => pending.promise,
+    );
+
+    const search = createSearch({ onSearch, onClear });
+
+    const savedViews = {
+      items: [
+        { key: "overview", label: "Overview" },
+        { key: "patients", label: "Patients" },
+      ],
+      selectedKey: "overview",
+      onSelectionChange: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} savedViews={savedViews} search={search} />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    rerender(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          ...savedViews,
+          selectedKey: "patients",
+        }}
+        search={search}
+      />,
+    );
+
+    expect(onSearch.mock.calls[0]![0].signal.aborted).toBe(true);
+    expect(onClear).toHaveBeenCalledTimes(1);
+
+    expect(screen.queryByRole("textbox", { name: "Search records" })).not.toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "Search" })).toBeInTheDocument();
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(1);
+
+    const reopenedInput = openSearch();
+
+    expect(reopenedInput).toHaveValue("");
+  });
+
+  it("aborts the request and resets search when configuration is removed", async () => {
+    vi.useFakeTimers();
+
+    const pending = deferredSearch();
+    const onClear = vi.fn();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>(
+      () => pending.promise,
+    );
+
+    const search = createSearch({ onSearch, onClear });
+
+    const { rerender } = render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} search={search} />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    rerender(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
+
+    expect(onSearch.mock.calls[0]![0].signal.aborted).toBe(true);
+    expect(onClear).toHaveBeenCalledTimes(1);
+
+    expect(screen.queryByRole("textbox", { name: "Search records" })).not.toBeInTheDocument();
+
+    expect(screen.queryByRole("button", { name: "Search" })).not.toBeInTheDocument();
+
+    rerender(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={search} />);
+
+    expect(openSearch()).toHaveValue("");
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts an active search request when the grid unmounts", async () => {
+    vi.useFakeTimers();
+
+    const pending = deferredSearch();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => Promise<{ total: number }>>(
+      () => pending.promise,
+    );
+
+    const { unmount } = render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch({ onSearch })} />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(300);
+
+    const request = onSearch.mock.calls[0]![0];
+
+    expect(request.signal.aborted).toBe(false);
+
+    unmount();
+
+    expect(request.signal.aborted).toBe(true);
+  });
+
+  it("cancels a scheduled search when the grid unmounts before debounce", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi.fn<(request: DataGridSearchRequest) => { total: number }>(() => ({
+      total: 6,
+    }));
+
+    const { unmount } = render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch({ onSearch })} />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(150);
+
+    unmount();
+
+    await advanceSearchTime(300);
+
+    expect(onSearch).not.toHaveBeenCalled();
+  });
+});
+/* ------------------------------------------------------------------ */
+/* Built-in Filter toolbar action                                      */
+/* ------------------------------------------------------------------ */
+
+describe("built-in filter action", () => {
+  it("does not render the Filter action without configuration", () => {
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
+
+    expect(screen.queryByRole("button", { name: "Filter" })).not.toBeInTheDocument();
+  });
+
+  it("renders the configured Filter action", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        filter={{
+          open: false,
+          onOpen: vi.fn(),
+        }}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", { name: "Filter" });
+
+    expect(trigger).toBeInTheDocument();
+    expect(trigger).toBeEnabled();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveAttribute("data-grid-tooltip", "Add filter");
+  });
+
+  it("requests opening the host filter picker", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        filter={{
+          open: false,
+          onOpen,
+        }}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", { name: "Filter" });
+
+    await user.click(trigger);
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    // Opening remains controlled by the host.
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("reflects the host-controlled open state", () => {
+    const onOpen = vi.fn();
+
+    const { rerender } = render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} filter={{ open: false, onOpen }} />,
+    );
+
+    expect(screen.getByRole("button", { name: "Filter" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+
+    rerender(<DataGrid {...base} coverage={CASELOAD_COVERAGE} filter={{ open: true, onOpen }} />);
+
+    expect(screen.getByRole("button", { name: "Filter" })).toHaveAttribute("aria-expanded", "true");
+
+    rerender(<DataGrid {...base} coverage={CASELOAD_COVERAGE} filter={{ open: false, onOpen }} />);
+
+    expect(screen.getByRole("button", { name: "Filter" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+
+  it("prevents activation when the Filter action is disabled", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        filter={{
+          open: false,
+          disabled: true,
+          disabledReason: "Filtering is unavailable for this view",
+          onOpen,
+        }}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", { name: "Filter" });
+
+    expect(trigger).toBeDisabled();
+    expect(trigger).toHaveAttribute("data-grid-tooltip", "Filtering is unavailable for this view");
+
+    await user.click(trigger);
+
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("supports keyboard activation of the Filter action", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        filter={{
+          open: false,
+          onOpen,
+        }}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", { name: "Filter" });
+
+    trigger.focus();
+
+    expect(trigger).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    await user.keyboard(" ");
+    expect(onOpen).toHaveBeenCalledTimes(2);
+  });
+
+  it("provides the trigger reference to the host", () => {
+    const onTriggerRef = vi.fn();
+
+    const { unmount } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        filter={{
+          open: false,
+          onOpen: vi.fn(),
+          onTriggerRef,
+        }}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", { name: "Filter" });
+
+    expect(onTriggerRef).toHaveBeenCalledWith(trigger);
+
+    unmount();
+
+    expect(onTriggerRef.mock.lastCall?.[0]).toBeNull();
+  });
+
+  it("removes the Filter action when its configuration is removed", () => {
+    const { rerender } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        filter={{
+          open: false,
+          onOpen: vi.fn(),
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Filter" })).toBeInTheDocument();
+
+    rerender(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
+
+    expect(screen.queryByRole("button", { name: "Filter" })).not.toBeInTheDocument();
+  });
+});
+/* ------------------------------------------------------------------ */
+/* Built-in Sort toolbar action                                        */
+/* ------------------------------------------------------------------ */
+
+describe("built-in sort action", () => {
+  const getSortAction = () =>
+    screen.getByRole("button", {
+      name: "Sort",
+      expanded: false,
+    });
+
+  const querySortAction = () =>
+    screen.queryByRole("button", {
+      name: "Sort",
+      expanded: false,
+    });
+  it("does not render the Sort action without configuration", () => {
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
+
+    expect(querySortAction()).not.toBeInTheDocument();
+  });
+
+  it("renders the configured Sort action", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        sortAction={{
+          open: false,
+          onOpen: vi.fn(),
+        }}
+      />,
+    );
+
+    const trigger = getSortAction();
+
+    expect(trigger).toBeEnabled();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveAttribute("data-grid-tooltip", "Sort");
+  });
+
+  it("requests opening the host sort editor", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+
+    render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} sortAction={{ open: false, onOpen }} />,
+    );
+
+    const trigger = getSortAction();
+
+    await user.click(trigger);
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("reflects the host-controlled sort editor state", () => {
+    const onOpen = vi.fn();
+
+    const { rerender } = render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} sortAction={{ open: false, onOpen }} />,
+    );
+
+    const trigger = getSortAction();
+
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+    rerender(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} sortAction={{ open: true, onOpen }} />,
+    );
+
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+    rerender(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} sortAction={{ open: false, onOpen }} />,
+    );
+
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("prevents activation when the Sort action is disabled", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        sortAction={{
+          open: false,
+          disabled: true,
+          disabledReason: "Sorting is unavailable for this view",
+          onOpen,
+        }}
+      />,
+    );
+
+    const trigger = getSortAction();
+
+    expect(trigger).toBeDisabled();
+    expect(trigger).toHaveAttribute("data-grid-tooltip", "Sorting is unavailable for this view");
+
+    await user.click(trigger);
+
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("supports keyboard activation of the Sort action", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+
+    render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} sortAction={{ open: false, onOpen }} />,
+    );
+
+    const trigger = getSortAction();
+
+    trigger.focus();
+
+    expect(trigger).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    await user.keyboard(" ");
+    expect(onOpen).toHaveBeenCalledTimes(2);
+  });
+
+  it("provides the Sort trigger reference to the host", () => {
+    const onTriggerRef = vi.fn();
+
+    const { unmount } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        sortAction={{
+          open: false,
+          onOpen: vi.fn(),
+          onTriggerRef,
+        }}
+      />,
+    );
+
+    const trigger = getSortAction();
+
+    expect(onTriggerRef).toHaveBeenCalledWith(trigger);
+
+    unmount();
+
+    expect(onTriggerRef.mock.lastCall?.[0]).toBeNull();
+  });
+
+  it("removes the Sort action when its configuration is removed", () => {
+    const { rerender } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        sortAction={{
+          open: false,
+          onOpen: vi.fn(),
+        }}
+      />,
+    );
+
+    expect(getSortAction()).toBeInTheDocument();
+
+    rerender(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
+
+    expect(querySortAction()).not.toBeInTheDocument();
+  });
+
+  it("does not change committed sorting when opening the Sort editor", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    const onSortChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        sortAction={{ open: false, onOpen }}
+        sort={null}
+        onSortChange={onSortChange}
+      />,
+    );
+
+    await user.click(getSortAction());
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onSortChange).not.toHaveBeenCalled();
+  });
+});
+/* ------------------------------------------------------------------ */
+/* Built-in View settings action                                      */
+/* ------------------------------------------------------------------ */
+
+describe("built-in view settings action", () => {
+  const getViewSettings = () =>
+    screen.getByRole("button", {
+      name: "View settings",
+    });
+
+  const getMenu = () =>
+    screen.getByRole("menu", {
+      name: "View settings",
+    });
+
+  it("does not render View settings without configuration", () => {
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
+
+    expect(
+      screen.queryByRole("button", {
+        name: "View settings",
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders the configured View settings trigger", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        viewSettings={{
+          onDensityChange: vi.fn(),
+        }}
+      />,
+    );
+
+    const trigger = getViewSettings();
+
+    expect(trigger).toBeEnabled();
+    expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveAttribute("data-grid-tooltip", "View settings");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("opens the View settings menu with all six items", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        density="regular"
+        viewSettings={{
+          viewName: "Overview",
+          nameLocked: true,
+          onDensityChange: vi.fn(),
+          filterSummary: "No filters",
+          groupSummary: "Not grouped",
+          sortSummary: "Priority High to Low",
+        }}
+      />,
+    );
+
+    await user.click(getViewSettings());
+
+    expect(getViewSettings()).toHaveAttribute("aria-expanded", "true");
+
+    const menu = getMenu();
+    const items = within(menu).getAllByRole("menuitem");
+
+    expect(items).toHaveLength(6);
+
+    expect(items[0]).toHaveTextContent("Name");
+    expect(items[0]).toHaveTextContent("Overview");
+    expect(items[0]).toBeDisabled();
+
+    expect(items[1]).toHaveTextContent("Density");
+    expect(items[1]).toHaveTextContent("Regular");
+
+    expect(items[2]).toHaveTextContent("Manage columns");
+    expect(items[3]).toHaveTextContent("No filters");
+    expect(items[4]).toHaveTextContent("Not grouped");
+    expect(items[5]).toHaveTextContent("Priority High to Low");
+  });
+
+  it("requests a host-controlled density change", async () => {
+    const user = userEvent.setup();
+    const onDensityChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        density="comfortable"
+        viewSettings={{ onDensityChange }}
+      />,
+    );
+
+    await user.click(getViewSettings());
+
+    await user.click(
+      within(getMenu()).getByRole("menuitem", {
+        name: /Density/,
+      }),
+    );
+
+    const densityMenu = screen.getByRole("menu", {
+      name: "Display density",
+    });
+
+    expect(
+      within(densityMenu).getByRole("menuitemradio", {
+        name: "Comfortable",
+      }),
+    ).toHaveAttribute("aria-checked", "true");
+
+    await user.click(
+      within(densityMenu).getByRole("menuitemradio", {
+        name: "Compact",
+      }),
+    );
+
+    expect(onDensityChange).toHaveBeenCalledTimes(1);
+    expect(onDensityChange).toHaveBeenCalledWith("compact");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(getViewSettings()).toHaveFocus();
+  });
+
+  it("reflects the host-controlled density after rerendering", async () => {
+    const user = userEvent.setup();
+    const onDensityChange = vi.fn();
+
+    const { rerender } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        density="comfortable"
+        viewSettings={{ onDensityChange }}
+      />,
+    );
+
+    await user.click(getViewSettings());
+
+    expect(
+      within(getMenu()).getByRole("menuitem", {
+        name: /Density/,
+      }),
+    ).toHaveTextContent("Comfortable");
+
+    rerender(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        density="compact"
+        viewSettings={{ onDensityChange }}
+      />,
+    );
+
+    expect(
+      within(getMenu()).getByRole("menuitem", {
+        name: /Density/,
+      }),
+    ).toHaveTextContent("Compact");
+
+    rerender(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        density="regular"
+        viewSettings={{ onDensityChange }}
+      />,
+    );
+
+    expect(
+      within(getMenu()).getByRole("menuitem", {
+        name: /Density/,
+      }),
+    ).toHaveTextContent("Regular");
+  });
+
+  it("supports the legacy density toggle callback", async () => {
+    const user = userEvent.setup();
+    const onToggleDensity = vi.fn();
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} viewSettings={{ onToggleDensity }} />);
+
+    await user.click(getViewSettings());
+
+    await user.click(
+      within(getMenu()).getByRole("menuitem", {
+        name: /Density/,
+      }),
+    );
+
+    await user.click(
+      screen.getByRole("menuitem", {
+        name: "Toggle density",
+      }),
+    );
+
+    expect(onToggleDensity).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("prevents opening View settings when disabled", async () => {
+    const user = userEvent.setup();
+    const onDensityChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        viewSettings={{
+          disabled: true,
+          disabledReason: "Density is locked for this view",
+          onDensityChange,
+        }}
+      />,
+    );
+
+    const trigger = getViewSettings();
+
+    expect(trigger).toBeDisabled();
+    expect(trigger).toHaveAttribute("data-grid-tooltip", "Density is locked for this view");
+
+    await user.click(trigger);
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(onDensityChange).not.toHaveBeenCalled();
+  });
+
+  it("supports keyboard activation and navigation", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        viewSettings={{
+          nameLocked: true,
+          onDensityChange: vi.fn(),
+          onOpenGroup: vi.fn(),
+        }}
+      />,
+    );
+
+    getViewSettings().focus();
+
+    await user.keyboard("{Enter}");
+
+    const densityItem = within(getMenu()).getByRole("menuitem", {
+      name: /Density/,
+    });
+
+    const groupItem = within(getMenu()).getByRole("menuitem", {
+      name: /Group/,
+    });
+
+    expect(densityItem).toHaveFocus();
+
+    await user.keyboard("{End}");
+    expect(groupItem).toHaveFocus();
+
+    await user.keyboard("{Home}");
+    expect(densityItem).toHaveFocus();
+
+    await user.keyboard("{ArrowRight}");
+
+    expect(
+      screen.getByRole("menu", {
+        name: "Display density",
+      }),
+    ).toBeInTheDocument();
+
+    await user.keyboard("{ArrowLeft}");
+
+    expect(getMenu()).toBeInTheDocument();
+  });
+
+  it("closes the menu on Escape and restores trigger focus", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        viewSettings={{
+          onDensityChange: vi.fn(),
+        }}
+      />,
+    );
+
+    await user.click(getViewSettings());
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(getViewSettings()).toHaveAttribute("aria-expanded", "false");
+    expect(getViewSettings()).toHaveFocus();
+  });
+
+  it("dismisses the menu when clicking outside", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <>
+        <button type="button">Outside</button>
+
+        <DataGrid
+          {...base}
+          coverage={CASELOAD_COVERAGE}
+          viewSettings={{
+            onDensityChange: vi.fn(),
+          }}
+        />
+      </>,
+    );
+
+    await user.click(getViewSettings());
+    await user.click(screen.getByRole("button", { name: "Outside" }));
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Outside" })).toHaveFocus();
+  });
+
+  it("requests opening the grouping workspace", async () => {
+    const user = userEvent.setup();
+    const onOpenGroup = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        viewSettings={{
+          onOpenGroup,
+          groupSummary: "Not grouped",
+        }}
+      />,
+    );
+
+    await user.click(getViewSettings());
+
+    await user.click(
+      within(getMenu()).getByRole("menuitem", {
+        name: /Group/,
+      }),
+    );
+
+    expect(onOpenGroup).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("requests renaming when the host permits it", async () => {
+    const user = userEvent.setup();
+    const onRename = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        viewSettings={{
+          viewName: "Patients",
+          nameLocked: false,
+          onRename,
+        }}
+      />,
+    );
+
+    await user.click(getViewSettings());
+
+    await user.click(
+      within(getMenu()).getByRole("menuitem", {
+        name: /Name/,
+      }),
+    );
+
+    expect(onRename).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("opens Manage columns from View settings without a duplicate toolbar action", async () => {
+    const user = userEvent.setup();
+
+    const columns: DataGridColumn<CaseloadRow>[] = COLUMNS.map((column) => ({
+      ...column,
+      hideable: column.key === "name" || column.key === "cssrs",
+    }));
+
+    render(
+      <DataGrid
+        {...base}
+        columns={columns}
+        coverage={CASELOAD_COVERAGE}
+        viewSettings={{ onDensityChange: vi.fn() }}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: /Manage columns/i })).not.toBeInTheDocument();
+
+    await user.click(getViewSettings());
+
+    await user.click(
+      within(getMenu()).getByRole("menuitem", {
+        name: /Manage columns/,
+      }),
+    );
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Manage columns",
+    });
+
+    expect(dialog).toBeInTheDocument();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    expect(
+      within(dialog).getByRole("searchbox", {
+        name: "Search columns",
+      }),
+    ).toHaveFocus();
+  });
+
+  it("updates the visible column summary after hiding a column", async () => {
+    const user = userEvent.setup();
+
+    const columns: DataGridColumn<CaseloadRow>[] = COLUMNS.map((column) => ({
+      ...column,
+      hideable: column.key === "name" || column.key === "cssrs",
+    }));
+
+    render(
+      <DataGrid
+        {...base}
+        columns={columns}
+        coverage={CASELOAD_COVERAGE}
+        viewSettings={{ onDensityChange: vi.fn() }}
+      />,
+    );
+
+    await user.click(getViewSettings());
+
+    const manageItem = within(getMenu()).getByRole("menuitem", {
+      name: /Manage columns/,
+    });
+
+    expect(manageItem).toHaveTextContent(`${columns.length} shown`);
+
+    await user.click(manageItem);
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Manage columns",
+    });
+
+    await user.click(
+      within(dialog).getByRole("checkbox", {
+        name: "Client",
+      }),
+    );
+
+    expect(screen.queryByRole("columnheader", { name: /Client/ })).not.toBeInTheDocument();
+
+    await user.click(
+      within(dialog).getByRole("button", {
+        name: "Close manage columns",
+      }),
+    );
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(getViewSettings()).toHaveFocus();
+
+    await user.click(getViewSettings());
+
+    expect(
+      within(getMenu()).getByRole("menuitem", {
+        name: /Manage columns/,
+      }),
+    ).toHaveTextContent(`${columns.length - 1} shown`);
+  });
+
+  it("preserves standalone Manage columns without View settings", async () => {
+    const user = userEvent.setup();
+
+    const columns: DataGridColumn<CaseloadRow>[] = COLUMNS.map((column) => ({
+      ...column,
+      hideable: column.key === "name",
+    }));
+
+    render(<DataGrid {...base} columns={columns} coverage={CASELOAD_COVERAGE} />);
+
+    const trigger = screen.getByRole("button", {
+      name: /Manage columns/i,
+    });
+
+    await user.click(trigger);
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Manage columns",
+    });
+
+    await user.click(
+      within(dialog).getByRole("button", {
+        name: "Close manage columns",
+      }),
+    );
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it("requests opening the Filter workspace from View settings", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        filter={{ open: false, onOpen }}
+        viewSettings={{
+          filterSummary: "2 filters",
+        }}
+      />,
+    );
+
+    await user.click(getViewSettings());
+
+    const filterItem = within(getMenu()).getByRole("menuitem", {
+      name: /^Filter/,
+    });
+
+    expect(filterItem).toBeEnabled();
+    expect(filterItem).toHaveTextContent("2 filters");
+
+    await user.click(filterItem);
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(getViewSettings()).toHaveFocus();
+  });
+
+  it("requests opening the Sort workspace from View settings", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        sortAction={{ open: false, onOpen }}
+        viewSettings={{
+          sortSummary: "Priority High to Low",
+        }}
+      />,
+    );
+
+    await user.click(getViewSettings());
+
+    const sortItem = within(getMenu()).getByRole("menuitem", {
+      name: /^Sort/,
+    });
+
+    expect(sortItem).toBeEnabled();
+    expect(sortItem).toHaveTextContent("Priority High to Low");
+
+    await user.click(sortItem);
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(getViewSettings()).toHaveFocus();
+  });
+
+  it("respects disabled Filter and Sort configurations", async () => {
+    const user = userEvent.setup();
+    const onOpenFilter = vi.fn();
+    const onOpenSort = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        filter={{
+          open: false,
+          disabled: true,
+          disabledReason: "Filtering unavailable",
+          onOpen: onOpenFilter,
+        }}
+        sortAction={{
+          open: false,
+          disabled: true,
+          disabledReason: "Sorting unavailable",
+          onOpen: onOpenSort,
+        }}
+        viewSettings={{
+          filterSummary: "No filters",
+          sortSummary: "Not sorted",
+        }}
+      />,
+    );
+
+    await user.click(getViewSettings());
+
+    const filterItem = within(getMenu()).getByRole("menuitem", {
+      name: /^Filter/,
+    });
+
+    const sortItem = within(getMenu()).getByRole("menuitem", {
+      name: /^Sort/,
+    });
+
+    expect(filterItem).toBeDisabled();
+    expect(sortItem).toBeDisabled();
+
+    expect(filterItem).toHaveAttribute("title", "Filtering unavailable");
+    expect(sortItem).toHaveAttribute("title", "Sorting unavailable");
+
+    await user.click(filterItem);
+    await user.click(sortItem);
+
+    expect(onOpenFilter).not.toHaveBeenCalled();
+    expect(onOpenSort).not.toHaveBeenCalled();
+  });
+
+  it("removes the open menu when its configuration is removed", async () => {
+    const user = userEvent.setup();
+
+    const { rerender } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        viewSettings={{
+          onDensityChange: vi.fn(),
+        }}
+      />,
+    );
+
+    await user.click(getViewSettings());
+
+    expect(getMenu()).toBeInTheDocument();
+
+    rerender(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
+
+    expect(
+      screen.queryByRole("button", {
+        name: "View settings",
+      }),
+    ).not.toBeInTheDocument();
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+});
+/* ------------------------------------------------------------------ */
+/* Built-in Full screen action                                         */
+/* ------------------------------------------------------------------ */
+
+describe("built-in full screen action", () => {
+  const getFullScreenTrigger = () => screen.getByRole("button", { name: "Full screen" });
+
+  const getExitTrigger = () => screen.getByRole("button", { name: "Exit full screen" });
+
+  it("does not render Full screen unless enabled", () => {
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
+
+    expect(screen.queryByRole("button", { name: "Full screen" })).not.toBeInTheDocument();
+  });
+
+  it("renders the configured Full screen action", () => {
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} fullScreen />);
+
+    expect(getFullScreenTrigger()).toBeEnabled();
+    expect(getFullScreenTrigger()).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("enters expanded viewport mode", async () => {
+    const user = userEvent.setup();
+
+    const { container } = render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} fullScreen />);
+
+    await user.click(getFullScreenTrigger());
+
+    expect(getExitTrigger()).toHaveAttribute("aria-pressed", "true");
+
+    expect(container.querySelector("[data-zb-grid]")).toHaveClass("zb-grid--fullscreen");
+
+    expect(container.querySelector("[data-zb-grid]")).toHaveAttribute("data-zb-fullscreen", "true");
+  });
+
+  it("exits expanded mode using the toolbar action", async () => {
+    const user = userEvent.setup();
+
+    const { container } = render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} fullScreen />);
+
+    await user.click(getFullScreenTrigger());
+    await user.click(getExitTrigger());
+
+    expect(getFullScreenTrigger()).toHaveAttribute("aria-pressed", "false");
+
+    expect(container.querySelector("[data-zb-grid]")).not.toHaveClass("zb-grid--fullscreen");
+  });
+
+  it("exits expanded mode with Escape and restores trigger focus", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} fullScreen />);
+
+    await user.click(getFullScreenTrigger());
+    await user.keyboard("{Escape}");
+
+    expect(getFullScreenTrigger()).toHaveFocus();
+    expect(getFullScreenTrigger()).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("locks document scrolling and restores the previous overflow", async () => {
+    const user = userEvent.setup();
+    const previousOverflow = document.body.style.overflow;
+
+    try {
+      document.body.style.overflow = "auto";
+
+      render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} fullScreen />);
+
+      await user.click(getFullScreenTrigger());
+
+      expect(document.body.style.overflow).toBe("hidden");
+
+      await user.click(getExitTrigger());
+
+      expect(document.body.style.overflow).toBe("auto");
+    } finally {
+      document.body.style.overflow = previousOverflow;
+    }
+  });
+
+  it("restores document scrolling when unmounted while expanded", async () => {
+    const user = userEvent.setup();
+    const previousOverflow = document.body.style.overflow;
+
+    const { unmount } = render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} fullScreen />);
+
+    await user.click(getFullScreenTrigger());
+
+    expect(document.body.style.overflow).toBe("hidden");
+
+    unmount();
+
+    expect(document.body.style.overflow).toBe(previousOverflow);
+  });
+
+  it("exits expanded mode when Full screen is disabled", async () => {
+    const user = userEvent.setup();
+    const previousOverflow = document.body.style.overflow;
+
+    const { container, rerender } = render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} fullScreen />,
+    );
+
+    await user.click(getFullScreenTrigger());
+
+    rerender(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
+
+    expect(container.querySelector("[data-zb-grid]")).not.toHaveClass("zb-grid--fullscreen");
+
+    expect(screen.queryByRole("button", { name: "Exit full screen" })).not.toBeInTheDocument();
+
+    expect(document.body.style.overflow).toBe(previousOverflow);
+  });
+
+  it("preserves the existing grid element when entering and exiting", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} fullScreen />);
+
+    const grid = screen.getByRole("grid");
+
+    await user.click(getFullScreenTrigger());
+
+    expect(screen.getByRole("grid")).toBe(grid);
+
+    await user.click(getExitTrigger());
+
+    expect(screen.getByRole("grid")).toBe(grid);
+  });
+
+  it("supports keyboard activation", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} fullScreen />);
+
+    getFullScreenTrigger().focus();
+
+    await user.keyboard("{Enter}");
+
+    expect(getExitTrigger()).toHaveAttribute("aria-pressed", "true");
+
+    await user.keyboard(" ");
+
+    expect(getFullScreenTrigger()).toHaveAttribute("aria-pressed", "false");
+  });
+});
+/* ------------------------------------------------------------------ */
+/* Built-in toolbar collapse                                          */
+/* ------------------------------------------------------------------ */
+
+describe("built-in toolbar collapse", () => {
+  const getCollapseTrigger = () => screen.getByRole("button", { name: "Collapse toolbar" });
+
+  const getExpandTrigger = () => screen.getByRole("button", { name: "Expand toolbar" });
+
+  it("does not render a collapse action unless enabled", () => {
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
+
+    expect(screen.queryByRole("button", { name: "Collapse toolbar" })).not.toBeInTheDocument();
+  });
+
+  it("starts with the toolbar expanded", () => {
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} collapsibleToolbar />);
+
+    expect(getCollapseTrigger()).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("collapses and expands the toolbar", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} collapsibleToolbar />);
+
+    await user.click(getCollapseTrigger());
+
+    expect(getExpandTrigger()).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(getExpandTrigger());
+
+    expect(getCollapseTrigger()).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("hides Filter and Sort actions while collapsed", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        collapsibleToolbar
+        filter={{ open: false, onOpen: vi.fn() }}
+        sortAction={{ open: false, onOpen: vi.fn() }}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", {
+        name: "Filter",
+        expanded: false,
+      }),
+    ).toBeInTheDocument();
+
+    expect(
+      screen.getByRole("button", {
+        name: "Sort",
+        expanded: false,
+      }),
+    ).toBeInTheDocument();
+
+    await user.click(getCollapseTrigger());
+
+    expect(
+      screen.queryByRole("button", {
+        name: "Filter",
+        expanded: false,
+      }),
+    ).not.toBeInTheDocument();
+
+    expect(
+      screen.queryByRole("button", {
+        name: "Sort",
+        expanded: false,
+      }),
+    ).not.toBeInTheDocument();
+
+    await user.click(getExpandTrigger());
+
+    expect(
+      screen.getByRole("button", {
+        name: "Filter",
+        expanded: false,
+      }),
+    ).toBeInTheDocument();
+
+    expect(
+      screen.getByRole("button", {
+        name: "Sort",
+        expanded: false,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps View settings and criteria visibility accessible", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        collapsibleToolbar
+        viewSettings={{ onDensityChange: vi.fn() }}
+        criteriaVisibility={{
+          visible: true,
+          onVisibilityChange: vi.fn(),
+        }}
+      />,
+    );
+
+    await user.click(getCollapseTrigger());
+
+    const viewSettingsTrigger = screen.getByRole("button", {
+      name: "View settings",
+    });
+
+    expect(viewSettingsTrigger).toBeInTheDocument();
+
+    expect(
+      screen.getByRole("button", {
+        name: "Hide criteria",
+      }),
+    ).toBeInTheDocument();
+
+    await user.click(viewSettingsTrigger);
+
+    expect(
+      screen.getByRole("menu", {
+        name: "View settings",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("hides the closed Search action while collapsed", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        collapsibleToolbar
+        search={{
+          onSearch: vi.fn(() => ({ total: 0 })),
+          onClear: vi.fn(),
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Search" })).toBeInTheDocument();
+
+    await user.click(getCollapseTrigger());
+
+    expect(screen.queryByRole("button", { name: "Search" })).not.toBeInTheDocument();
+
+    await user.click(getExpandTrigger());
+
+    expect(screen.getByRole("button", { name: "Search" })).toBeInTheDocument();
+  });
+
+  it("preserves an active Search when collapsing the toolbar", async () => {
+    const user = userEvent.setup();
+    const onClear = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        collapsibleToolbar
+        search={{
+          debounceMs: 10000,
+          onSearch: vi.fn(() => ({ total: 0 })),
+          onClear,
+        }}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Search" }));
+
+    const input = screen.getByRole("textbox", {
+      name: "Search records",
+    });
+
+    await user.type(input, "patient");
+
+    await user.click(getCollapseTrigger());
+
+    expect(input).toBeInTheDocument();
+    expect(input).toHaveValue("patient");
+    expect(onClear).not.toHaveBeenCalled();
+
+    await user.click(getExpandTrigger());
+
+    expect(input).toHaveValue("patient");
+  });
+
+  it("preserves expanded viewport mode when collapsing the toolbar", async () => {
+    const user = userEvent.setup();
+
+    const { container } = render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} collapsibleToolbar fullScreen />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Full screen" }));
+
+    await user.click(getCollapseTrigger());
+
+    expect(container.querySelector("[data-zb-grid]")).toHaveClass("zb-grid--fullscreen");
+
+    const exit = screen.getByRole("button", {
+      name: "Exit full screen",
+    });
+
+    expect(exit).toBeInTheDocument();
+
+    await user.click(exit);
+
+    expect(container.querySelector("[data-zb-grid]")).not.toHaveClass("zb-grid--fullscreen");
+
+    expect(screen.queryByRole("button", { name: "Full screen" })).not.toBeInTheDocument();
+  });
+
+  it("preserves criteria and editor content when collapsed", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        collapsibleToolbar
+        criteria={<span>Active criteria summary</span>}
+        filterPanel={<input aria-label="Editor draft" />}
+      />,
+    );
+
+    const draft = screen.getByRole("textbox", {
+      name: "Editor draft",
+    });
+
+    await user.type(draft, "Unsaved value");
+
+    await user.click(getCollapseTrigger());
+
+    expect(screen.getByText("Active criteria summary")).toBeInTheDocument();
+
+    expect(draft).toBeInTheDocument();
+    expect(draft).toHaveValue("Unsaved value");
+  });
+
+  it("restores expanded actions when collapse configuration is removed", async () => {
+    const user = userEvent.setup();
+    const filter = { open: false, onOpen: vi.fn() };
+
+    const { rerender } = render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} collapsibleToolbar filter={filter} />,
+    );
+
+    await user.click(getCollapseTrigger());
+
+    rerender(<DataGrid {...base} coverage={CASELOAD_COVERAGE} filter={filter} />);
+
+    expect(screen.queryByRole("button", { name: "Expand toolbar" })).not.toBeInTheDocument();
+
+    expect(
+      screen.getByRole("button", {
+        name: "Filter",
+        expanded: false,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("supports keyboard activation of collapse and expand", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} collapsibleToolbar />);
+
+    getCollapseTrigger().focus();
+
+    await user.keyboard("{Enter}");
+
+    expect(getExpandTrigger()).toHaveFocus();
+
+    await user.keyboard(" ");
+
+    expect(getCollapseTrigger()).toHaveFocus();
+  });
+});
+/* ------------------------------------------------------------------ */
+/* Built-in criteria visibility                                       */
+/* ------------------------------------------------------------------ */
+
+describe("built-in criteria visibility", () => {
+  it("does not render the action without configuration", () => {
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} />);
+
+    expect(screen.queryByRole("button", { name: "Show criteria" })).not.toBeInTheDocument();
+
+    expect(screen.queryByRole("button", { name: "Hide criteria" })).not.toBeInTheDocument();
+  });
+
+  it("renders the visible criteria state", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        criteriaVisibility={{
+          visible: true,
+          onVisibilityChange: vi.fn(),
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Hide criteria" })).not.toHaveAttribute(
+      "aria-expanded",
+    );
+  });
+
+  it("renders the hidden criteria state", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        criteriaVisibility={{
+          visible: false,
+          onVisibilityChange: vi.fn(),
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Show criteria" })).not.toHaveAttribute(
+      "aria-expanded",
+    );
+  });
+
+  it("requests hiding criteria without changing controlled state", async () => {
+    const user = userEvent.setup();
+    const onVisibilityChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        criteria={<span>Current criteria</span>}
+        criteriaVisibility={{
+          visible: true,
+          onVisibilityChange,
+        }}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Hide criteria" }));
+
+    expect(onVisibilityChange).toHaveBeenCalledWith(false);
+
+    expect(screen.getByRole("button", { name: "Hide criteria" })).not.toHaveAttribute(
+      "aria-expanded",
+    );
+
+    expect(screen.getByText("Current criteria")).toBeInTheDocument();
+  });
+
+  it("requests showing criteria", async () => {
+    const user = userEvent.setup();
+    const onVisibilityChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        criteriaVisibility={{
+          visible: false,
+          onVisibilityChange,
+        }}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Show criteria" }));
+
+    expect(onVisibilityChange).toHaveBeenCalledWith(true);
+  });
+
+  it("reflects host-controlled visibility changes", () => {
+    const onVisibilityChange = vi.fn();
+
+    const { rerender } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        criteriaVisibility={{
+          visible: true,
+          onVisibilityChange,
+        }}
+      />,
+    );
+
+    rerender(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        criteriaVisibility={{
+          visible: false,
+          onVisibilityChange,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Show criteria" })).not.toHaveAttribute(
+      "aria-expanded",
+    );
+  });
+
+  it("prevents visibility changes when disabled", async () => {
+    const user = userEvent.setup();
+    const onVisibilityChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        criteriaVisibility={{
+          visible: true,
+          disabled: true,
+          disabledReason: "Criteria visibility is locked",
+          onVisibilityChange,
+        }}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", {
+      name: "Hide criteria",
+    });
+
+    expect(trigger).toBeDisabled();
+
+    expect(trigger).toHaveAttribute("data-grid-tooltip", "Criteria visibility is locked");
+
+    await user.click(trigger);
+
+    expect(onVisibilityChange).not.toHaveBeenCalled();
+  });
+
+  it("supports keyboard activation", async () => {
+    const user = userEvent.setup();
+    const onVisibilityChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        criteriaVisibility={{
+          visible: true,
+          onVisibilityChange,
+        }}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", {
+      name: "Hide criteria",
+    });
+
+    trigger.focus();
+
+    await user.keyboard("{Enter}");
+    expect(onVisibilityChange).toHaveBeenCalledWith(false);
+
+    await user.keyboard(" ");
+    expect(onVisibilityChange).toHaveBeenCalledTimes(2);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Toolbar action dividers                                            */
+/* ------------------------------------------------------------------ */
+
+describe("toolbar action dividers", () => {
+  it("separates primary and secondary toolbar actions", () => {
+    const { container } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        collapsibleToolbar
+        filter={{ open: false, onOpen: vi.fn() }}
+        sortAction={{ open: false, onOpen: vi.fn() }}
+        fullScreen
+        viewSettings={{ onDensityChange: vi.fn() }}
+      />,
+    );
+
+    const dividers = container.querySelectorAll(".zb-grid__toolbar-divider");
+
+    expect(dividers).toHaveLength(1);
+
+    dividers.forEach((divider) => {
+      expect(divider).toHaveAttribute("aria-hidden", "true");
+    });
+  });
+
+  it("does not render dividers around a single action", () => {
+    const { container } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        viewSettings={{ onDensityChange: vi.fn() }}
+      />,
+    );
+
+    expect(container.querySelectorAll(".zb-grid__toolbar-divider")).toHaveLength(0);
+  });
+
+  it("removes unnecessary dividers when the toolbar collapses", async () => {
+    const user = userEvent.setup();
+
+    const { container } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        collapsibleToolbar
+        filter={{ open: false, onOpen: vi.fn() }}
+        sortAction={{ open: false, onOpen: vi.fn() }}
+        fullScreen
+        viewSettings={{ onDensityChange: vi.fn() }}
+      />,
+    );
+
+    expect(container.querySelectorAll(".zb-grid__toolbar-divider")).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: "Collapse toolbar" }));
+
+    expect(container.querySelectorAll(".zb-grid__toolbar-divider")).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "Expand toolbar" }));
+
+    expect(container.querySelectorAll(".zb-grid__toolbar-divider")).toHaveLength(1);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Responsive toolbar                                                 */
+/* ------------------------------------------------------------------ */
+
+describe("responsive toolbar", () => {
+  function createResponsiveHarness(initialWidth = 1280) {
+    let toolbarWidth = initialWidth;
+
+    const observers: MockResizeObserver[] = [];
+
+    class MockResizeObserver {
+      readonly elements = new Set<Element>();
+
+      readonly observe = vi.fn((element: Element) => {
+        this.elements.add(element);
+      });
+
+      readonly unobserve = vi.fn((element: Element) => {
+        this.elements.delete(element);
+      });
+
+      readonly disconnect = vi.fn(() => {
+        this.elements.clear();
+      });
+
+      constructor(readonly callback: ResizeObserverCallback) {
+        observers.push(this);
+      }
+
+      notify() {
+        this.callback([], this as unknown as ResizeObserver);
+      }
+    }
+
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+
+    const originalClientWidth = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "clientWidth",
+    )?.get;
+
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
+      if (this.classList.contains("zb-grid__toolbar-main")) {
+        return toolbarWidth;
+      }
+
+      return originalClientWidth?.call(this) ?? 0;
+    });
+
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      let width = 0;
+
+      if (this.classList.contains("zb-grid__toolbar-main")) {
+        width = toolbarWidth;
+      } else if (this.hasAttribute("data-grid-view-measurement-key")) {
+        const label = this.querySelector(".zb-grid__saved-view-label")?.textContent ?? "";
+
+        const selected = this.getAttribute("aria-selected") === "true";
+
+        width = Math.max(64, label.length * (selected ? 8 : 7) + 28);
+
+        if (this.getAttribute("data-grid-view-truncated") === "true") {
+          width = Math.min(width, 120);
+        }
+      } else if (this.getAttribute("data-grid-toolbar-focus") === "more-views") {
+        width = 96;
+      } else if (this.classList.contains("zb-grid__save-changes")) {
+        width = this.querySelector(".zb-grid__save-changes-primary--icon") ? 64 : 140;
+      }
+
+      return new DOMRect(0, 0, width, 32);
+    });
+
+    const getToolbar = () => {
+      const toolbar = document.querySelector<HTMLElement>(".zb-grid__toolbar-main");
+
+      if (!toolbar) {
+        throw new Error("Responsive toolbar was not rendered");
+      }
+
+      return toolbar;
+    };
+
+    const getToolbarObservers = () =>
+      observers.filter((observer) => observer.elements.has(getToolbar()));
+
+    const resize = (width: number) => {
+      toolbarWidth = width;
+
+      act(() => {
+        getToolbarObservers().forEach((observer) => {
+          observer.notify();
+        });
+      });
+    };
+
+    return {
+      observers,
+      resize,
+      getToolbar,
+      getToolbarObservers,
+    };
+  }
+
+  const responsiveViews = [
+    { key: "overview", label: "Overview" },
+    { key: "patients", label: "Patients" },
+    { key: "appointments", label: "Appointments" },
+  ];
+
+  function createResponsiveProps() {
+    return {
+      ...base,
+      coverage: CASELOAD_COVERAGE,
+      collapsibleToolbar: true,
+      fullScreen: true,
+      filter: {
+        open: false,
+        onOpen: vi.fn(),
+      },
+      sortAction: {
+        open: false,
+        onOpen: vi.fn(),
+      },
+      viewSettings: {
+        onDensityChange: vi.fn(),
+      },
+      savedViews: {
+        items: responsiveViews,
+        selectedKey: "overview",
+        onSelectionChange: vi.fn(),
+      },
+      criteria: <div>Applied criteria</div>,
+      criteriaVisibility: {
+        visible: true,
+        onVisibilityChange: vi.fn(),
+      },
+    };
+  }
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("measures the toolbar container on initial render", () => {
+    const harness = createResponsiveHarness(1280);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    expect(harness.getToolbar()).toHaveAttribute("data-toolbar-width", "1280");
+  });
+
+  it("updates the measured width when the container resizes", () => {
+    const harness = createResponsiveHarness(1280);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    harness.resize(900);
+
+    expect(harness.getToolbar()).toHaveAttribute("data-toolbar-width", "900");
+
+    harness.resize(1400);
+
+    expect(harness.getToolbar()).toHaveAttribute("data-toolbar-width", "1400");
+  });
+
+  it("renders all preferred saved views when sufficient space is available", () => {
+    createResponsiveHarness(1280);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    expect(screen.getByRole("tab", { name: "Overview" })).toBeInTheDocument();
+
+    expect(screen.getByRole("tab", { name: "Patients" })).toBeInTheDocument();
+
+    expect(screen.getByRole("tab", { name: "Appointments" })).toBeInTheDocument();
+
+    expect(screen.queryByRole("button", { name: /^More$/ })).not.toBeInTheDocument();
+  });
+
+  it("retains the selected saved view when other views overflow", () => {
+    const harness = createResponsiveHarness(1280);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    harness.resize(300);
+
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+
+    expect(screen.getByRole("button", { name: /^More$/ })).toHaveAttribute(
+      "data-grid-tooltip",
+      "More views",
+    );
+  });
+
+  it("keeps a selected view that is last in the preferred order", () => {
+    const harness = createResponsiveHarness(1280);
+
+    const props = createResponsiveProps();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          selectedKey: "appointments",
+        }}
+      />,
+    );
+
+    harness.resize(300);
+
+    expect(screen.getByRole("tab", { name: "Appointments" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+  });
+
+  it("restores overflowed saved views when sufficient space returns", () => {
+    const harness = createResponsiveHarness(1280);
+
+    const props = createResponsiveProps();
+
+    render(<DataGrid {...props} />);
+
+    harness.resize(300);
+
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+
+    harness.resize(1280);
+
+    expect(screen.getAllByRole("tab")).toHaveLength(3);
+
+    expect(screen.queryByRole("button", { name: /^More$/ })).not.toBeInTheDocument();
+
+    expect(props.savedViews.onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("retains the same toolbar observer across renders and resizes", () => {
+    const harness = createResponsiveHarness(1280);
+
+    const props = createResponsiveProps();
+
+    const { rerender } = render(<DataGrid {...props} />);
+
+    const [observer] = harness.getToolbarObservers();
+
+    if (!observer) {
+      throw new Error("Toolbar ResizeObserver was not registered");
+    }
+
+    harness.resize(900);
+
+    rerender(<DataGrid {...props} density="comfortable" />);
+
+    harness.resize(1280);
+
+    expect(harness.getToolbarObservers()).toEqual([observer]);
+
+    expect(observer.disconnect).not.toHaveBeenCalled();
+  });
+
+  it("disconnects the toolbar observer when the grid unmounts", () => {
+    const harness = createResponsiveHarness(1280);
+
+    const { unmount } = render(<DataGrid {...createResponsiveProps()} />);
+
+    const [observer] = harness.getToolbarObservers();
+
+    if (!observer) {
+      throw new Error("Toolbar ResizeObserver was not registered");
+    }
+
+    unmount();
+
+    expect(observer.disconnect).toHaveBeenCalledTimes(1);
+
+    expect(observer.elements.size).toBe(0);
+  });
+  it("retains the desktop toolbar immediately above the compact breakpoint", () => {
+    const harness = createResponsiveHarness(769);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    const toolbar = within(harness.getToolbar());
+
+    expect(toolbar.getByRole("button", { name: "Filter" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Sort" })).toBeInTheDocument();
+  });
+
+  it("removes Filter and Sort toolbar actions at the compact breakpoint", () => {
+    const harness = createResponsiveHarness(1280);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    const toolbar = within(harness.getToolbar());
+
+    harness.resize(768);
+
+    expect(toolbar.queryByRole("button", { name: "Filter" })).not.toBeInTheDocument();
+
+    expect(toolbar.queryByRole("button", { name: "Sort" })).not.toBeInTheDocument();
+
+    expect(toolbar.queryByRole("button", { name: "Hide criteria" })).not.toBeInTheDocument();
+
+    expect(screen.getByText("Applied criteria")).toBeInTheDocument();
+  });
+
+  it("forces criteria to remain visible in compact mode without changing the host preference", () => {
+    const harness = createResponsiveHarness(1280);
+
+    const props = createResponsiveProps();
+
+    render(
+      <DataGrid
+        {...props}
+        criteriaVisibility={{
+          ...props.criteriaVisibility,
+          visible: false,
+        }}
+      />,
+    );
+
+    expect(screen.queryByText("Applied criteria")).not.toBeInTheDocument();
+
+    harness.resize(768);
+
+    expect(screen.getByText("Applied criteria")).toBeInTheDocument();
+
+    expect(props.criteriaVisibility.onVisibilityChange).not.toHaveBeenCalled();
+  });
+
+  it("restores the preferred criteria visibility after leaving compact mode", () => {
+    const harness = createResponsiveHarness(1280);
+
+    const props = createResponsiveProps();
+
+    render(
+      <DataGrid
+        {...props}
+        criteriaVisibility={{
+          ...props.criteriaVisibility,
+          visible: false,
+        }}
+      />,
+    );
+
+    harness.resize(768);
+
+    expect(screen.getByText("Applied criteria")).toBeInTheDocument();
+
+    harness.resize(1280);
+
+    expect(screen.queryByText("Applied criteria")).not.toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "Show criteria" })).toBeInTheDocument();
+
+    expect(props.criteriaVisibility.onVisibilityChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps full screen reachable through More actions in compact mode", async () => {
+    const user = userEvent.setup();
+
+    const harness = createResponsiveHarness(1280);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    harness.resize(768);
+
+    const toolbar = within(harness.getToolbar());
+
+    expect(toolbar.queryByRole("button", { name: "Full screen" })).not.toBeInTheDocument();
+
+    await user.click(toolbar.getByRole("button", { name: "More actions" }));
+
+    const menu = screen.getByRole("menu", {
+      name: "More actions",
+    });
+
+    expect(within(menu).getByRole("menuitem", { name: "Full screen" })).toBeInTheDocument();
+
+    expect(within(menu).queryByRole("menuitem", { name: "Hide criteria" })).not.toBeInTheDocument();
+
+    expect(within(menu).queryByRole("menuitem", { name: "Show criteria" })).not.toBeInTheDocument();
+  });
+
+  it("restores desktop toolbar actions when leaving compact mode", () => {
+    const harness = createResponsiveHarness(1280);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    harness.resize(768);
+
+    harness.resize(1280);
+
+    const toolbar = within(harness.getToolbar());
+
+    expect(toolbar.getByRole("button", { name: "Filter" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Sort" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Full screen" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Hide criteria" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Collapse toolbar" })).toBeInTheDocument();
+
+    expect(toolbar.queryByRole("button", { name: "More actions" })).not.toBeInTheDocument();
+  });
+  it("uses the preferred 300px search width when sufficient space is available", async () => {
+    const user = userEvent.setup();
+    const harness = createResponsiveHarness(1280);
+
+    render(
+      <DataGrid
+        {...createResponsiveProps()}
+        search={{
+          onSearch: vi.fn(async () => ({ total: 0 })),
+          onClear: vi.fn(),
+        }}
+      />,
+    );
+
+    const toolbar = within(harness.getToolbar());
+
+    await user.click(toolbar.getByRole("button", { name: "Search" }));
+
+    const field = harness.getToolbar().querySelector<HTMLElement>(".zb-grid__search-field");
+
+    expect(field).toBeInTheDocument();
+    expect(field?.style.inlineSize).toBe("300px");
+  });
+
+  it("reduces the open search width without shrinking below 200px", async () => {
+    const user = userEvent.setup();
+    const harness = createResponsiveHarness(1280);
+
+    render(
+      <DataGrid
+        {...createResponsiveProps()}
+        search={{
+          onSearch: vi.fn(async () => ({ total: 0 })),
+          onClear: vi.fn(),
+        }}
+      />,
+    );
+
+    await user.click(
+      within(harness.getToolbar()).getByRole("button", {
+        name: "Search",
+      }),
+    );
+
+    const getSearchWidth = () => {
+      const field = harness.getToolbar().querySelector<HTMLElement>(".zb-grid__search-field");
+
+      if (!field) {
+        throw new Error("Open search field was not rendered");
+      }
+
+      return Number.parseFloat(field.style.inlineSize);
+    };
+
+    expect(getSearchWidth()).toBe(300);
+
+    harness.resize(300);
+
+    expect(getSearchWidth()).toBe(200);
+
+    harness.resize(1280);
+
+    expect(getSearchWidth()).toBe(300);
+  });
+
+  it("keeps the search field open and preserves its query during resizing", async () => {
+    const user = userEvent.setup();
+    const harness = createResponsiveHarness(1280);
+
+    render(
+      <DataGrid
+        {...createResponsiveProps()}
+        search={{
+          debounceMs: 60000,
+          onSearch: vi.fn(async () => ({ total: 0 })),
+          onClear: vi.fn(),
+        }}
+      />,
+    );
+
+    await user.click(
+      within(harness.getToolbar()).getByRole("button", {
+        name: "Search",
+      }),
+    );
+
+    const input = harness
+      .getToolbar()
+      .querySelector<HTMLInputElement>(".zb-grid__search-field input");
+
+    if (!input) {
+      throw new Error("Search input was not rendered");
+    }
+
+    await user.type(input, "Morgan");
+
+    harness.resize(768);
+
+    expect(input).toBeInTheDocument();
+    expect(input).toHaveValue("Morgan");
+
+    harness.resize(1280);
+
+    expect(input).toBeInTheDocument();
+    expect(input).toHaveValue("Morgan");
+  });
+
+  it("moves secondary actions into More actions before entering compact mode", async () => {
+    const user = userEvent.setup();
+    const harness = createResponsiveHarness(1280);
+    const props = createResponsiveProps();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          items: [
+            {
+              key: "overview",
+              label: "A".repeat(100),
+            },
+          ],
+        }}
+      />,
+    );
+
+    harness.resize(769);
+
+    const toolbar = within(harness.getToolbar());
+
+    expect(toolbar.getByRole("button", { name: "Filter" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Sort" })).toBeInTheDocument();
+
+    expect(toolbar.queryByRole("button", { name: "Collapse toolbar" })).not.toBeInTheDocument();
+
+    expect(toolbar.queryByRole("button", { name: "Full screen" })).not.toBeInTheDocument();
+
+    expect(toolbar.queryByRole("button", { name: "Hide criteria" })).not.toBeInTheDocument();
+
+    await user.click(toolbar.getByRole("button", { name: "More actions" }));
+
+    const menu = screen.getByRole("menu", {
+      name: "More actions",
+    });
+
+    expect(within(menu).getByRole("menuitem", { name: "Full screen" })).toBeInTheDocument();
+
+    expect(within(menu).getByRole("menuitem", { name: "Hide criteria" })).toBeInTheDocument();
+
+    await user.click(within(menu).getByRole("menuitem", { name: "Hide criteria" }));
+
+    expect(props.criteriaVisibility.onVisibilityChange).toHaveBeenCalledWith(false);
+  });
+
+  it("restores secondary actions and closes their overflow menu when space returns", async () => {
+    const user = userEvent.setup();
+    const harness = createResponsiveHarness(1280);
+    const props = createResponsiveProps();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          items: [
+            {
+              key: "overview",
+              label: "A".repeat(100),
+            },
+          ],
+        }}
+      />,
+    );
+
+    harness.resize(769);
+
+    const toolbar = within(harness.getToolbar());
+
+    await user.click(toolbar.getByRole("button", { name: "More actions" }));
+
+    expect(screen.getByRole("menu", { name: "More actions" })).toBeInTheDocument();
+
+    harness.resize(1600);
+
+    expect(toolbar.queryByRole("button", { name: "More actions" })).not.toBeInTheDocument();
+
+    expect(screen.queryByRole("menu", { name: "More actions" })).not.toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Full screen" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Hide criteria" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Collapse toolbar" })).toBeInTheDocument();
+  });
+  it("uses the full Save Changes label when sufficient space is available", () => {
+    const harness = createResponsiveHarness(1280);
+    const props = createResponsiveProps();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          saveChanges: {
+            modified: true,
+            onSave: vi.fn(),
+            onRevert: vi.fn(),
+          },
+        }}
+      />,
+    );
+
+    const save = within(harness.getToolbar()).getByRole("button", {
+      name: "Save Changes",
+    });
+
+    expect(save).toHaveTextContent("Save Changes");
+
+    expect(save).not.toHaveClass("zb-grid__save-changes-primary--icon");
+  });
+
+  it("adapts Save Changes to an accessible icon button when space is constrained", async () => {
+    const user = userEvent.setup();
+    const harness = createResponsiveHarness(1280);
+    const props = createResponsiveProps();
+    const onSave = vi.fn();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          saveChanges: {
+            modified: true,
+            onSave,
+            onRevert: vi.fn(),
+          },
+        }}
+      />,
+    );
+
+    harness.resize(300);
+
+    const save = within(harness.getToolbar()).getByRole("button", {
+      name: "Save Changes",
+    });
+
+    expect(save).toHaveClass("zb-grid__save-changes-primary--icon");
+
+    expect(save).not.toHaveTextContent("Save Changes");
+
+    expect(save).toHaveAttribute("data-grid-tooltip", "Save Changes");
+
+    await user.click(save);
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores the Save Changes text label without saving or reverting", () => {
+    const harness = createResponsiveHarness(1280);
+    const props = createResponsiveProps();
+    const onSave = vi.fn();
+    const onRevert = vi.fn();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          saveChanges: {
+            modified: true,
+            onSave,
+            onRevert,
+          },
+        }}
+      />,
+    );
+
+    const toolbar = within(harness.getToolbar());
+
+    harness.resize(300);
+
+    expect(toolbar.getByRole("button", { name: "Save Changes" })).toHaveClass(
+      "zb-grid__save-changes-primary--icon",
+    );
+
+    harness.resize(1280);
+
+    const save = toolbar.getByRole("button", {
+      name: "Save Changes",
+    });
+
+    expect(save).toHaveTextContent("Save Changes");
+
+    expect(save).not.toHaveClass("zb-grid__save-changes-primary--icon");
+
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onRevert).not.toHaveBeenCalled();
+  });
+
+  it("truncates a long selected view while retaining its accessible name", () => {
+    const harness = createResponsiveHarness(1600);
+    const props = createResponsiveProps();
+    const longLabel = "A".repeat(100);
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          items: [
+            { key: "overview", label: longLabel },
+            { key: "patients", label: "Patients" },
+            { key: "appointments", label: "Appointments" },
+          ],
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("tab", { name: longLabel })).not.toHaveAttribute(
+      "data-grid-view-truncated",
+    );
+
+    harness.resize(769);
+
+    const selected = screen.getByRole("tab", {
+      name: longLabel,
+    });
+
+    expect(selected).toHaveAttribute("aria-selected", "true");
+
+    expect(selected).toHaveAttribute("data-grid-view-truncated", "true");
+
+    expect(selected).toHaveAttribute("data-grid-tooltip", longLabel);
+
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+
+    expect(
+      within(harness.getToolbar()).getByRole("button", {
+        name: /^More$/,
+      }),
+    ).toBeInTheDocument();
+
+    expect(props.savedViews.onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("restores the full selected view label when sufficient space returns", () => {
+    const harness = createResponsiveHarness(1600);
+    const props = createResponsiveProps();
+    const longLabel = "A".repeat(100);
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          items: [
+            { key: "overview", label: longLabel },
+            { key: "patients", label: "Patients" },
+            { key: "appointments", label: "Appointments" },
+          ],
+        }}
+      />,
+    );
+
+    harness.resize(769);
+
+    expect(screen.getByRole("tab", { name: longLabel })).toHaveAttribute(
+      "data-grid-view-truncated",
+      "true",
+    );
+
+    harness.resize(1600);
+
+    const selected = screen.getByRole("tab", {
+      name: longLabel,
+    });
+
+    expect(selected).not.toHaveAttribute("data-grid-view-truncated");
+
+    expect(selected).not.toHaveAttribute("data-grid-tooltip");
+
+    expect(selected).toHaveAttribute("aria-selected", "true");
+
+    expect(screen.getAllByRole("tab")).toHaveLength(3);
+
+    expect(props.savedViews.onSelectionChange).not.toHaveBeenCalled();
+  });
+  it("moves focus to More views when a focused unselected tab overflows", () => {
+    const harness = createResponsiveHarness(1280);
+
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    const toolbar = within(harness.getToolbar());
+
+    const patients = toolbar.getByRole("tab", {
+      name: "Patients",
+    });
+
+    act(() => {
+      patients.focus();
+    });
+
+    expect(patients).toHaveFocus();
+
+    harness.resize(300);
+
+    expect(patients).not.toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: /^More$/ })).toHaveFocus();
+
+    expect(toolbar.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("returns focus to the selected tab when More views disappears", () => {
+    const harness = createResponsiveHarness(1280);
+
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    harness.resize(300);
+
+    const toolbar = within(harness.getToolbar());
+
+    const more = toolbar.getByRole("button", {
+      name: /^More$/,
+    });
+
+    act(() => {
+      more.focus();
+    });
+
+    expect(more).toHaveFocus();
+
+    harness.resize(1280);
+
+    expect(more).not.toBeInTheDocument();
+
+    expect(toolbar.getByRole("tab", { name: "Overview" })).toHaveFocus();
+  });
+
+  it("moves focus to More actions when the full screen trigger overflows", () => {
+    const harness = createResponsiveHarness(1280);
+
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    const toolbar = within(harness.getToolbar());
+
+    const fullScreen = toolbar.getByRole("button", {
+      name: "Full screen",
+    });
+
+    act(() => {
+      fullScreen.focus();
+    });
+
+    expect(fullScreen).toHaveFocus();
+
+    harness.resize(768);
+
+    expect(fullScreen).not.toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "More actions" })).toHaveFocus();
+  });
+
+  it("returns focus to full screen when its direct toolbar trigger returns", () => {
+    const harness = createResponsiveHarness(1280);
+
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    const toolbar = within(harness.getToolbar());
+
+    act(() => {
+      toolbar.getByRole("button", { name: "Full screen" }).focus();
+    });
+
+    harness.resize(768);
+
+    expect(toolbar.getByRole("button", { name: "More actions" })).toHaveFocus();
+
+    harness.resize(1280);
+
+    expect(toolbar.getByRole("button", { name: "Full screen" })).toHaveFocus();
+  });
+
+  it("restores criteria focus after desktop secondary action overflow", () => {
+    const harness = createResponsiveHarness(1600);
+    const props = createResponsiveProps();
+
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          items: [{ key: "overview", label: "A".repeat(100) }],
+        }}
+      />,
+    );
+
+    const toolbar = within(harness.getToolbar());
+
+    act(() => {
+      toolbar.getByRole("button", { name: "Hide criteria" }).focus();
+    });
+
+    harness.resize(769);
+
+    expect(toolbar.getByRole("button", { name: "More actions" })).toHaveFocus();
+
+    harness.resize(1600);
+
+    expect(toolbar.getByRole("button", { name: "Hide criteria" })).toHaveFocus();
+  });
+
+  it("moves focus to View settings when compact mode removes Filter", () => {
+    const harness = createResponsiveHarness(1280);
+
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    const toolbar = within(harness.getToolbar());
+
+    act(() => {
+      toolbar.getByRole("button", { name: "Filter" }).focus();
+    });
+
+    harness.resize(768);
+
+    expect(toolbar.queryByRole("button", { name: "Filter" })).not.toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "View settings" })).toHaveFocus();
+  });
+
+  it("preserves focus on an open search input during responsive changes", async () => {
+    const user = userEvent.setup();
+    const harness = createResponsiveHarness(1280);
+
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    render(
+      <DataGrid
+        {...createResponsiveProps()}
+        search={{
+          onSearch: vi.fn(async () => ({ total: 0 })),
+          onClear: vi.fn(),
+        }}
+      />,
+    );
+
+    await user.click(
+      within(harness.getToolbar()).getByRole("button", {
+        name: "Search",
+      }),
+    );
+
+    const input = harness
+      .getToolbar()
+      .querySelector<HTMLInputElement>(".zb-grid__search-field input");
+
+    if (!input) {
+      throw new Error("Search input was not rendered");
+    }
+
+    expect(input).toHaveFocus();
+
+    harness.resize(768);
+
+    expect(input).toHaveFocus();
+
+    harness.resize(1280);
+
+    expect(input).toHaveFocus();
+  });
+
+  it("does not steal focus from outside the grid during responsive changes", () => {
+    const harness = createResponsiveHarness(1280);
+
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    render(
+      <>
+        <button type="button">Outside the grid</button>
+        <DataGrid {...createResponsiveProps()} />
+      </>,
+    );
+
+    const toolbar = within(harness.getToolbar());
+
+    act(() => {
+      toolbar.getByRole("button", { name: "Full screen" }).focus();
+    });
+
+    const outside = screen.getByRole("button", {
+      name: "Outside the grid",
+    });
+
+    act(() => {
+      outside.focus();
+    });
+
+    expect(outside).toHaveFocus();
+
+    harness.resize(768);
+
+    expect(outside).toHaveFocus();
+
+    harness.resize(1280);
+
+    expect(outside).toHaveFocus();
+  });
+  it("recalculates the layout when the selected saved view label changes", () => {
+    const harness = createResponsiveHarness(769);
+    const props = createResponsiveProps();
+
+    const { rerender } = render(<DataGrid {...props} />);
+
+    const toolbar = within(harness.getToolbar());
+
+    expect(toolbar.getByRole("tab", { name: "Overview" })).not.toHaveAttribute(
+      "data-grid-view-truncated",
+    );
+
+    const longLabel = "A".repeat(100);
+
+    rerender(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          items: [{ key: "overview", label: longLabel }, ...responsiveViews.slice(1)],
+        }}
+      />,
+    );
+
+    expect(toolbar.getByRole("tab", { name: longLabel })).toHaveAttribute(
+      "data-grid-view-truncated",
+      "true",
+    );
+
+    expect(toolbar.getByRole("button", { name: "More actions" })).toBeInTheDocument();
+
+    rerender(<DataGrid {...props} />);
+
+    expect(toolbar.getByRole("tab", { name: "Overview" })).not.toHaveAttribute(
+      "data-grid-view-truncated",
+    );
+
+    expect(toolbar.getAllByRole("tab")).toHaveLength(3);
+
+    expect(toolbar.queryByRole("button", { name: "More actions" })).not.toBeInTheDocument();
+  });
+
+  it("stops observing saved view tabs that move into overflow", () => {
+    const harness = createResponsiveHarness(1280);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    const [observer] = harness.getToolbarObservers();
+
+    if (!observer) {
+      throw new Error("Toolbar ResizeObserver was not registered");
+    }
+
+    const toolbar = within(harness.getToolbar());
+
+    const patients = toolbar.getByRole("tab", {
+      name: "Patients",
+    });
+
+    const appointments = toolbar.getByRole("tab", {
+      name: "Appointments",
+    });
+
+    expect(observer.elements.has(patients)).toBe(true);
+    expect(observer.elements.has(appointments)).toBe(true);
+
+    harness.resize(300);
+
+    expect(patients).not.toBeInTheDocument();
+    expect(appointments).not.toBeInTheDocument();
+
+    expect(observer.unobserve).toHaveBeenCalledWith(patients);
+    expect(observer.unobserve).toHaveBeenCalledWith(appointments);
+
+    expect(observer.elements.has(patients)).toBe(false);
+    expect(observer.elements.has(appointments)).toBe(false);
+  });
+
+  it("observes restored saved view tabs without replacing the toolbar observer", () => {
+    const harness = createResponsiveHarness(1280);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    const [observer] = harness.getToolbarObservers();
+
+    if (!observer) {
+      throw new Error("Toolbar ResizeObserver was not registered");
+    }
+
+    harness.resize(300);
+    harness.resize(1280);
+
+    const toolbar = within(harness.getToolbar());
+
+    const patients = toolbar.getByRole("tab", {
+      name: "Patients",
+    });
+
+    const appointments = toolbar.getByRole("tab", {
+      name: "Appointments",
+    });
+
+    expect(observer.elements.has(patients)).toBe(true);
+    expect(observer.elements.has(appointments)).toBe(true);
+
+    expect(harness.getToolbarObservers()).toEqual([observer]);
+
+    expect(observer.disconnect).not.toHaveBeenCalled();
+  });
+
+  it("does not resubscribe unchanged toolbar elements on identical measurements", () => {
+    const harness = createResponsiveHarness(1280);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    const [observer] = harness.getToolbarObservers();
+
+    if (!observer) {
+      throw new Error("Toolbar ResizeObserver was not registered");
+    }
+
+    observer.observe.mockClear();
+    observer.unobserve.mockClear();
+
+    harness.resize(1280);
+    harness.resize(1280);
+    harness.resize(1280);
+
+    expect(observer.observe).not.toHaveBeenCalled();
+    expect(observer.unobserve).not.toHaveBeenCalled();
+    expect(observer.disconnect).not.toHaveBeenCalled();
+
+    expect(harness.getToolbarObservers()).toEqual([observer]);
+  });
+
+  it("remeasures the toolbar after fonts finish loading and removes font listeners on unmount", () => {
+    const harness = createResponsiveHarness(1280);
+
+    const fonts = new EventTarget();
+
+    Object.defineProperty(fonts, "status", {
+      configurable: true,
+      value: "loaded",
+    });
+
+    const addListener = vi.spyOn(fonts, "addEventListener");
+    const removeListener = vi.spyOn(fonts, "removeEventListener");
+
+    const originalFonts = Object.getOwnPropertyDescriptor(document, "fonts");
+
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: fonts,
+    });
+
+    try {
+      const { unmount } = render(<DataGrid {...createResponsiveProps()} />);
+
+      expect(addListener).toHaveBeenCalledWith("loadingdone", expect.any(Function));
+
+      expect(addListener).toHaveBeenCalledWith("loadingerror", expect.any(Function));
+
+      const toolbar = harness.getToolbar();
+
+      const readWidth = vi.fn(() => 768);
+
+      Object.defineProperty(toolbar, "clientWidth", {
+        configurable: true,
+        get: readWidth,
+      });
+
+      act(() => {
+        fonts.dispatchEvent(new Event("loadingdone"));
+      });
+
+      expect(readWidth).toHaveBeenCalled();
+
+      expect(toolbar).toHaveAttribute("data-toolbar-width", "768");
+
+      expect(
+        within(toolbar).queryByRole("button", {
+          name: "Filter",
+        }),
+      ).not.toBeInTheDocument();
+
+      unmount();
+
+      expect(removeListener).toHaveBeenCalledWith("loadingdone", expect.any(Function));
+
+      expect(removeListener).toHaveBeenCalledWith("loadingerror", expect.any(Function));
+
+      readWidth.mockClear();
+
+      act(() => {
+        fonts.dispatchEvent(new Event("loadingdone"));
+      });
+
+      expect(readWidth).not.toHaveBeenCalled();
+    } finally {
+      if (originalFonts) {
+        Object.defineProperty(document, "fonts", originalFonts);
+      } else {
+        Reflect.deleteProperty(document, "fonts");
+      }
+    }
+  });
+  it("does not announce collapse or expansion during responsive resizing", () => {
+    const harness = createResponsiveHarness(1280);
+
+    render(<DataGrid {...createResponsiveProps()} />);
+
+    harness.resize(768);
+
+    expect(screen.queryByText("Controls collapsed")).not.toBeInTheDocument();
+
+    expect(screen.queryByText("Controls expanded")).not.toBeInTheDocument();
+
+    harness.resize(1280);
+
+    expect(screen.queryByText("Controls collapsed")).not.toBeInTheDocument();
+
+    expect(screen.queryByText("Controls expanded")).not.toBeInTheDocument();
+  });
+  it("keeps Filter and Sort keyboard shortcuts available in the compact toolbar", () => {
+    const harness = createResponsiveHarness(1280);
+    const props = createResponsiveProps();
+
+    render(<DataGrid {...props} />);
+
+    harness.resize(768);
+
+    const toolbar = harness.getToolbar();
+
+    expect(toolbar.querySelector('[data-grid-toolbar-focus="filter"]')).not.toBeInTheDocument();
+
+    expect(toolbar.querySelector('[data-grid-toolbar-focus="sort"]')).not.toBeInTheDocument();
+
+    const cell = screen.getAllByRole("gridcell")[0];
+
+    if (!cell) {
+      throw new Error("Expected a focusable grid cell");
+    }
+
+    act(() => {
+      cell.focus();
+    });
+
+    fireEvent.keyDown(cell, { key: "f" });
+    fireEvent.keyDown(cell, { key: "s" });
+
+    expect(props.filter.onOpen).toHaveBeenCalledTimes(1);
+    expect(props.sortAction.onOpen).toHaveBeenCalledTimes(1);
+  });
+});
+describe("toolbar collapse visibility and announcements", () => {
+  function renderCollapsibleToolbar() {
+    return render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        collapsibleToolbar
+        filter={{
+          open: false,
+          onOpen: vi.fn(),
+        }}
+        sortAction={{
+          open: false,
+          onOpen: vi.fn(),
+        }}
+      />,
+    );
+  }
+
+  it("applies the dedicated collapse visibility class", () => {
+    renderCollapsibleToolbar();
+
+    const collapse = screen.getByRole("button", {
+      name: "Collapse toolbar",
+    });
+
+    expect(collapse).toHaveClass("zb-grid__toolbar-action", "zb-grid__toolbar-collapse");
+
+    expect(collapse).toHaveAttribute("aria-expanded", "true");
+    expect(collapse).not.toHaveAttribute("aria-hidden");
+    expect(collapse).not.toBeDisabled();
+    expect(collapse.tabIndex).toBe(0);
+  });
+
+  it("does not announce a collapse or expansion on initial render", () => {
+    renderCollapsibleToolbar();
+
+    expect(screen.queryByText("Controls collapsed")).not.toBeInTheDocument();
+
+    expect(screen.queryByText("Controls expanded")).not.toBeInTheDocument();
+  });
+
+  it("announces when the toolbar controls are collapsed", async () => {
+    const user = userEvent.setup();
+
+    renderCollapsibleToolbar();
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Collapse toolbar",
+      }),
+    );
+
+    const announcement = screen.getByText("Controls collapsed");
+
+    expect(announcement).toHaveAttribute("role", "status");
+    expect(announcement).toHaveAttribute("aria-live", "polite");
+    expect(announcement).toHaveAttribute("aria-atomic", "true");
+
+    expect(
+      screen.getByRole("button", {
+        name: "Expand toolbar",
+      }),
+    ).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("announces expansion using the same persistent live region", async () => {
+    const user = userEvent.setup();
+
+    renderCollapsibleToolbar();
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Collapse toolbar",
+      }),
+    );
+
+    const announcement = screen.getByText("Controls collapsed");
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Expand toolbar",
+      }),
+    );
+
+    expect(announcement).toBeInTheDocument();
+    expect(announcement).toHaveTextContent("Controls expanded");
+
+    expect(
+      screen.getByRole("button", {
+        name: "Collapse toolbar",
+      }),
+    ).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("retains keyboard focus and the same button across collapse and expansion", async () => {
+    const user = userEvent.setup();
+
+    renderCollapsibleToolbar();
+
+    const trigger = screen.getByRole("button", {
+      name: "Collapse toolbar",
+    });
+
+    act(() => {
+      trigger.focus();
+    });
+
+    expect(trigger).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAccessibleName("Expand toolbar");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+    await user.keyboard(" ");
+
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAccessibleName("Collapse toolbar");
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+  });
+});
+/* ------------------------------------------------------------------ */
+/* Toolbar keyboard shortcuts                                         */
+/* ------------------------------------------------------------------ */
+
+describe("toolbar keyboard shortcuts", () => {
+  function createShortcutProps() {
+    return {
+      ...base,
+      coverage: CASELOAD_COVERAGE,
+      collapsibleToolbar: true,
+      filter: {
+        open: false,
+        onOpen: vi.fn(),
+      },
+      sortAction: {
+        open: false,
+        onOpen: vi.fn(),
+      },
+      search: {
+        onSearch: vi.fn(async () => ({ total: 0 })),
+        onClear: vi.fn(),
+      },
+      viewSettings: {
+        onDensityChange: vi.fn(),
+      },
+    };
+  }
+
+  function focusGridCell() {
+    const cell = screen.getAllByRole("gridcell")[0];
+
+    if (!cell) {
+      throw new Error("Expected a focusable grid cell");
+    }
+
+    act(() => {
+      cell.focus();
+    });
+
+    expect(document.activeElement).toBe(cell);
+
+    return cell;
+  }
+
+  it("opens Filter with F from a focused grid cell", () => {
+    const props = createShortcutProps();
+
+    render(<DataGrid {...props} />);
+
+    const cell = focusGridCell();
+
+    fireEvent.keyDown(cell, { key: "f" });
+
+    expect(props.filter.onOpen).toHaveBeenCalledTimes(1);
+    expect(props.sortAction.onOpen).not.toHaveBeenCalled();
+  });
+
+  it("opens Sort with S from a focused grid cell", () => {
+    const props = createShortcutProps();
+
+    render(<DataGrid {...props} />);
+
+    const cell = focusGridCell();
+
+    fireEvent.keyDown(cell, { key: "s" });
+
+    expect(props.sortAction.onOpen).toHaveBeenCalledTimes(1);
+    expect(props.filter.onOpen).not.toHaveBeenCalled();
+  });
+
+  it.each([{ ctrlKey: true }, { metaKey: true }])(
+    "opens and focuses Search with %j",
+    async (modifier) => {
+      render(<DataGrid {...createShortcutProps()} />);
+
+      const cell = focusGridCell();
+
+      const result = fireEvent.keyDown(cell, {
+        key: "f",
+        ...modifier,
+      });
+
+      expect(result).toBe(false);
+
+      await waitFor(() => {
+        expect(screen.getByRole("textbox", { name: "Search records" })).toHaveFocus();
+      });
+    },
+  );
+
+  it("opens View settings with Shift+V", async () => {
+    render(<DataGrid {...createShortcutProps()} />);
+
+    const cell = focusGridCell();
+
+    fireEvent.keyDown(cell, {
+      key: "V",
+      shiftKey: true,
+    });
+
+    expect(screen.getByRole("menu", { name: "View settings" })).toBeInTheDocument();
+  });
+
+  it("does not invoke disabled Filter or Sort actions", () => {
+    const props = createShortcutProps();
+
+    render(
+      <DataGrid
+        {...props}
+        filter={{ ...props.filter, disabled: true }}
+        sortAction={{ ...props.sortAction, disabled: true }}
+      />,
+    );
+
+    const cell = focusGridCell();
+
+    expect(fireEvent.keyDown(cell, { key: "f" })).toBe(true);
+    expect(fireEvent.keyDown(cell, { key: "s" })).toBe(true);
+
+    expect(props.filter.onOpen).not.toHaveBeenCalled();
+    expect(props.sortAction.onOpen).not.toHaveBeenCalled();
+  });
+
+  it("does not open disabled View settings", () => {
+    const props = createShortcutProps();
+
+    render(
+      <DataGrid
+        {...props}
+        viewSettings={{
+          ...props.viewSettings,
+          disabled: true,
+        }}
+      />,
+    );
+
+    const cell = focusGridCell();
+
+    expect(
+      fireEvent.keyDown(cell, {
+        key: "V",
+        shiftKey: true,
+      }),
+    ).toBe(true);
+
+    expect(screen.queryByRole("menu", { name: "View settings" })).not.toBeInTheDocument();
+  });
+
+  it("does not intercept browser Find when Search is unavailable", () => {
+    render(<DataGrid {...createShortcutProps()} search={undefined} />);
+
+    const cell = focusGridCell();
+
+    expect(
+      fireEvent.keyDown(cell, {
+        key: "f",
+        ctrlKey: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("ignores shortcuts when focus is outside the grid", () => {
+    const props = createShortcutProps();
+
+    render(
+      <>
+        <button type="button">Outside grid</button>
+        <DataGrid {...props} />
+      </>,
+    );
+
+    const outside = screen.getByRole("button", {
+      name: "Outside grid",
+    });
+
+    outside.focus();
+
+    fireEvent.keyDown(outside, { key: "f" });
+    fireEvent.keyDown(outside, { key: "s" });
+
+    expect(props.filter.onOpen).not.toHaveBeenCalled();
+    expect(props.sortAction.onOpen).not.toHaveBeenCalled();
+  });
+
+  it("ignores shortcuts while typing in an input", () => {
+    const props = createShortcutProps();
+
+    render(<DataGrid {...props} toolbar={<input aria-label="Host input" />} />);
+
+    const input = screen.getByRole("textbox", {
+      name: "Host input",
+    });
+
+    input.focus();
+
+    fireEvent.keyDown(input, { key: "f" });
+    fireEvent.keyDown(input, { key: "s" });
+
+    expect(props.filter.onOpen).not.toHaveBeenCalled();
+    expect(props.sortAction.onOpen).not.toHaveBeenCalled();
+  });
+
+  it("ignores shortcuts inside editable content", () => {
+    const props = createShortcutProps();
+
+    render(
+      <DataGrid
+        {...props}
+        toolbar={
+          <div
+            contentEditable
+            suppressContentEditableWarning
+            tabIndex={0}
+            data-testid="editable-content"
+          >
+            Editable content
+          </div>
+        }
+      />,
+    );
+
+    const editable = screen.getByTestId("editable-content");
+
+    editable.focus();
+
+    fireEvent.keyDown(editable, { key: "f" });
+    fireEvent.keyDown(editable, { key: "s" });
+
+    expect(props.filter.onOpen).not.toHaveBeenCalled();
+    expect(props.sortAction.onOpen).not.toHaveBeenCalled();
+  });
+
+  it("ignores repeated, composing and modified letter shortcuts", () => {
+    const props = createShortcutProps();
+
+    render(<DataGrid {...props} />);
+
+    const cell = focusGridCell();
+
+    fireEvent.keyDown(cell, { key: "f", repeat: true });
+    fireEvent.keyDown(cell, { key: "f", isComposing: true });
+    fireEvent.keyDown(cell, { key: "f", altKey: true });
+    fireEvent.keyDown(cell, { key: "s", ctrlKey: true });
+    fireEvent.keyDown(cell, { key: "s", metaKey: true });
+    fireEvent.keyDown(cell, { key: "S", shiftKey: true });
+
+    expect(props.filter.onOpen).not.toHaveBeenCalled();
+    expect(props.sortAction.onOpen).not.toHaveBeenCalled();
+  });
+
+  it("keeps Filter and Sort shortcuts available when collapsed", () => {
+    const props = createShortcutProps();
+
+    render(<DataGrid {...props} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse toolbar" }));
+
+    const cell = focusGridCell();
+
+    fireEvent.keyDown(cell, { key: "f" });
+    fireEvent.keyDown(cell, { key: "s" });
+
+    expect(props.filter.onOpen).toHaveBeenCalledTimes(1);
+    expect(props.sortAction.onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens Search while the toolbar is collapsed", async () => {
+    render(<DataGrid {...createShortcutProps()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse toolbar" }));
+
+    const cell = focusGridCell();
+
+    fireEvent.keyDown(cell, {
+      key: "f",
+      ctrlKey: true,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("textbox", { name: "Search records" })).toHaveFocus();
+    });
+  });
+
+  it("does not invoke Filter or Sort while View settings is open", () => {
+    const props = createShortcutProps();
+
+    render(<DataGrid {...props} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "View settings" }));
+
+    const menu = screen.getByRole("menu", {
+      name: "View settings",
+    });
+
+    menu.focus();
+
+    fireEvent.keyDown(menu, { key: "f" });
+    fireEvent.keyDown(menu, { key: "s" });
+
+    expect(props.filter.onOpen).not.toHaveBeenCalled();
+    expect(props.sortAction.onOpen).not.toHaveBeenCalled();
+  });
+
+  it("exposes accessible shortcut attributes on toolbar controls", () => {
+    render(<DataGrid {...createShortcutProps()} />);
+
+    const toolbar = document.querySelector<HTMLElement>(".zb-grid__toolbar-main");
+
+    if (!toolbar) {
+      throw new Error("Expected the DataGrid toolbar");
+    }
+
+    expect(toolbar.querySelector('[aria-keyshortcuts="F"]')).toBeInTheDocument();
+
+    expect(toolbar.querySelector('[aria-keyshortcuts="S"]')).toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "Search" })).toHaveAttribute(
+      "aria-keyshortcuts",
+      "Control+F Meta+F",
+    );
+
+    expect(screen.getByRole("button", { name: "View settings" })).toHaveAttribute(
+      "aria-keyshortcuts",
+      "Shift+V",
+    );
+  });
+  it("opens Manage columns directly with Shift+C", () => {
+    const props = createShortcutProps();
+
+    const columns = COLUMNS.map((column) => ({
+      ...column,
+      hideable: column.key === "name" || column.key === "cssrs",
+    }));
+
+    render(<DataGrid {...props} columns={columns} />);
+
+    const cell = focusGridCell();
+
+    expect(
+      fireEvent.keyDown(cell, {
+        key: "C",
+        shiftKey: true,
+      }),
+    ).toBe(false);
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Manage columns",
+    });
+
+    expect(dialog).toBeInTheDocument();
+
+    expect(
+      within(dialog).getByRole("searchbox", {
+        name: "Search columns",
+      }),
+    ).toHaveFocus();
+  });
+
+  it("restores focus to View settings after closing shortcut-opened Manage columns", async () => {
+    const props = createShortcutProps();
+
+    const columns = COLUMNS.map((column) => ({
+      ...column,
+      hideable: column.key === "name",
+    }));
+
+    render(<DataGrid {...props} columns={columns} />);
+
+    const cell = focusGridCell();
+
+    fireEvent.keyDown(cell, {
+      key: "C",
+      shiftKey: true,
+    });
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Manage columns",
+    });
+
+    fireEvent.keyDown(
+      within(dialog).getByRole("searchbox", {
+        name: "Search columns",
+      }),
+      { key: "Escape" },
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      expect(screen.getByRole("button", { name: "View settings" })).toHaveFocus();
+    });
+  });
+
+  it("does not open Manage columns when no columns are hideable", () => {
+    const columns = COLUMNS.map((column) => ({
+      ...column,
+      hideable: false,
+    }));
+
+    render(<DataGrid {...createShortcutProps()} columns={columns} />);
+
+    const cell = focusGridCell();
+
+    expect(
+      fireEvent.keyDown(cell, {
+        key: "C",
+        shiftKey: true,
+      }),
+    ).toBe(true);
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("does not open Manage columns through disabled View settings", () => {
+    const props = createShortcutProps();
+
+    const columns = COLUMNS.map((column) => ({
+      ...column,
+      hideable: column.key === "name",
+    }));
+
+    render(
+      <DataGrid
+        {...props}
+        columns={columns}
+        viewSettings={{
+          ...props.viewSettings,
+          disabled: true,
+        }}
+      />,
+    );
+
+    const cell = focusGridCell();
+
+    expect(
+      fireEvent.keyDown(cell, {
+        key: "C",
+        shiftKey: true,
+      }),
+    ).toBe(true);
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("opens Manage columns with Shift+C while the toolbar is collapsed", async () => {
+    const columns = COLUMNS.map((column) => ({
+      ...column,
+      hideable: column.key === "name",
+    }));
+
+    render(<DataGrid {...createShortcutProps()} columns={columns} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse toolbar" }));
+
+    const cell = focusGridCell();
+
+    fireEvent.keyDown(cell, {
+      key: "C",
+      shiftKey: true,
+    });
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Manage columns",
+    });
+
+    expect(dialog).toBeInTheDocument();
+
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Close manage columns",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      expect(screen.getByRole("button", { name: "View settings" })).toHaveFocus();
+    });
+  });
+
+  it("isolates shortcuts between nested DataGrid instances", () => {
+    const outerProps = createShortcutProps();
+    const innerProps = createShortcutProps();
+
+    render(
+      <DataGrid
+        {...outerProps}
+        caption="Outer grid"
+        toolbar={
+          <div data-testid="nested-grid">
+            <DataGrid {...innerProps} caption="Inner grid" />
+          </div>
+        }
+      />,
+    );
+
+    const nestedGrid = screen.getByTestId("nested-grid");
+
+    const cell = within(nestedGrid).getAllByRole("gridcell")[0];
+
+    if (!cell) {
+      throw new Error("Expected a nested grid cell");
+    }
+
+    act(() => {
+      cell.focus();
+    });
+
+    fireEvent.keyDown(cell, { key: "f" });
+    fireEvent.keyDown(cell, { key: "s" });
+
+    expect(innerProps.filter.onOpen).toHaveBeenCalledTimes(1);
+    expect(innerProps.sortAction.onOpen).toHaveBeenCalledTimes(1);
+
+    expect(outerProps.filter.onOpen).not.toHaveBeenCalled();
+    expect(outerProps.sortAction.onOpen).not.toHaveBeenCalled();
+  });
+
+  it("refocuses an open Search input without clearing its query", () => {
+    const props = createShortcutProps();
+
+    render(
+      <DataGrid
+        {...props}
+        search={{
+          ...props.search,
+          debounceMs: 60000,
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    const input = screen.getByRole("textbox", {
+      name: "Search records",
+    });
+
+    fireEvent.change(input, {
+      target: { value: "Morgan" },
+    });
+
+    const viewSettingsButton = screen.getByRole("button", {
+      name: "View settings",
+    });
+
+    act(() => {
+      viewSettingsButton.focus();
+    });
+
+    expect(viewSettingsButton).toHaveFocus();
+
+    expect(
+      fireEvent.keyDown(viewSettingsButton, {
+        key: "f",
+        ctrlKey: true,
+      }),
+    ).toBe(false);
+
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("Morgan");
+    expect(props.search.onClear).not.toHaveBeenCalled();
+  });
+});
+/* ------------------------------------------------------------------ */
+/* Toolbar tooltips                                                   */
+/* ------------------------------------------------------------------ */
+
+describe("toolbar tooltips", () => {
+  function createTooltipProps() {
+    return {
+      ...base,
+      coverage: CASELOAD_COVERAGE,
+      collapsibleToolbar: true,
+      fullScreen: true,
+      filter: {
+        open: false,
+        onOpen: vi.fn(),
+      },
+      sortAction: {
+        open: false,
+        onOpen: vi.fn(),
+      },
+      search: {
+        onSearch: vi.fn(async () => ({ total: 0 })),
+        onClear: vi.fn(),
+      },
+      viewSettings: {
+        onDensityChange: vi.fn(),
+      },
+    };
+  }
+
+  function getTooltipTrigger(label: string) {
+    const trigger = document.querySelector<HTMLElement>(`[data-grid-tooltip="${label}"]`);
+
+    if (!trigger) {
+      throw new Error(`Missing tooltip trigger: ${label}`);
+    }
+
+    return trigger;
+  }
+
+  function advanceTooltipTime(milliseconds: number) {
+    act(() => {
+      vi.advanceTimersByTime(milliseconds);
+    });
+  }
+
+  function hoverTooltipTrigger(trigger: HTMLElement) {
+    fireEvent.pointerOver(trigger, {
+      pointerType: "mouse",
+    });
+  }
+
+  function mockTooltipGeometry(
+    trigger: HTMLElement,
+    anchor: DOMRect,
+    tooltipWidth = 120,
+    tooltipHeight = 28,
+  ) {
+    const originalRect = Element.prototype.getBoundingClientRect;
+
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this === trigger) {
+        return anchor;
+      }
+
+      if (this.classList.contains("zb-grid__tooltip")) {
+        return new DOMRect(0, 0, tooltipWidth, tooltipHeight);
+      }
+
+      return originalRect.call(this);
+    });
+  }
+
+  function getTooltipViewport() {
+    return {
+      width: document.documentElement.clientWidth || window.innerWidth,
+      height: document.documentElement.clientHeight || window.innerHeight,
+    };
+  }
+
+  function focusTooltipTrigger(trigger: HTMLElement) {
+    const originalMatches = trigger.matches.bind(trigger);
+
+    vi.spyOn(trigger, "matches").mockImplementation((selector: string) => {
+      if (selector === ":focus-visible") {
+        return true;
+      }
+
+      return originalMatches(selector);
+    });
+
+    act(() => {
+      trigger.focus();
+    });
+  }
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("does not show a tooltip before interaction", () => {
+    render(<DataGrid {...createTooltipProps()} />);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("shows the Filter tooltip after a 500ms hover delay", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    hoverTooltipTrigger(trigger);
+
+    advanceTooltipTime(499);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    advanceTooltipTime(1);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip).toHaveTextContent("Add filter");
+    expect(within(tooltip).getByText("F")).toBeInTheDocument();
+  });
+
+  it("cancels a pending tooltip when the pointer leaves early", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    hoverTooltipTrigger(trigger);
+
+    advanceTooltipTime(250);
+
+    fireEvent.pointerOut(trigger, {
+      pointerType: "mouse",
+      relatedTarget: document.body,
+    });
+
+    advanceTooltipTime(500);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("shows a tooltip immediately on keyboard-visible focus", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    focusTooltipTrigger(trigger);
+
+    expect(trigger).toHaveFocus();
+
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Add filter");
+  });
+
+  it("displays the Sort label and shortcut", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    hoverTooltipTrigger(getTooltipTrigger("Sort"));
+
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip).toHaveTextContent("Sort");
+    expect(within(tooltip).getByText("S")).toBeInTheDocument();
+  });
+
+  it("displays both platform shortcuts for Search", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    hoverTooltipTrigger(getTooltipTrigger("Search"));
+
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip).toHaveTextContent("Search");
+
+    expect(within(tooltip).getByText("Ctrl/⌘+F")).toBeInTheDocument();
+  });
+
+  it("displays the View settings keyboard shortcut", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    hoverTooltipTrigger(getTooltipTrigger("View settings"));
+
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip).toHaveTextContent("View settings");
+
+    expect(within(tooltip).getByText("Shift+V")).toBeInTheDocument();
+  });
+
+  it("does not render a shortcut label for Full screen", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    hoverTooltipTrigger(getTooltipTrigger("Full screen"));
+
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip).toHaveTextContent("Full screen");
+
+    expect(tooltip.querySelector(".zb-grid__tooltip-shortcut")).not.toBeInTheDocument();
+  });
+
+  it("replaces the previous tooltip when another control is hovered", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const filterTrigger = getTooltipTrigger("Add filter");
+    const sortTrigger = getTooltipTrigger("Sort");
+
+    hoverTooltipTrigger(filterTrigger);
+
+    advanceTooltipTime(500);
+
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Add filter");
+
+    fireEvent.pointerOut(filterTrigger, {
+      pointerType: "mouse",
+      relatedTarget: sortTrigger,
+    });
+
+    hoverTooltipTrigger(sortTrigger);
+
+    advanceTooltipTime(500);
+
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Sort");
+  });
+
+  it("removes the native title from styled tooltip triggers", () => {
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const labels = [
+      "Add filter",
+      "Sort",
+      "Search",
+      "View settings",
+      "Full screen",
+      "Collapse toolbar",
+    ];
+
+    for (const label of labels) {
+      expect(getTooltipTrigger(label)).not.toHaveAttribute("title");
+    }
+  });
+  it("dismisses a visible tooltip when the pointer leaves", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+    fireEvent.pointerOut(trigger, {
+      pointerType: "mouse",
+      relatedTarget: document.body,
+    });
+
+    advanceTooltipTime(150);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("keeps the tooltip visible while the pointer moves into it", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    fireEvent.pointerOut(trigger, {
+      pointerType: "mouse",
+      relatedTarget: tooltip,
+    });
+
+    fireEvent.pointerOver(tooltip, {
+      pointerType: "mouse",
+      relatedTarget: trigger,
+    });
+
+    advanceTooltipTime(1000);
+
+    expect(tooltip).toBeInTheDocument();
+
+    fireEvent.pointerOut(tooltip, {
+      pointerType: "mouse",
+      relatedTarget: document.body,
+    });
+
+    advanceTooltipTime(150);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("keeps a keyboard-focused tooltip visible when the pointer leaves", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    focusTooltipTrigger(trigger);
+    hoverTooltipTrigger(trigger);
+
+    fireEvent.pointerOut(trigger, {
+      pointerType: "mouse",
+      relatedTarget: document.body,
+    });
+
+    advanceTooltipTime(1000);
+
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Add filter");
+  });
+
+  it("dismisses a keyboard tooltip when focus leaves the grid", () => {
+    render(
+      <>
+        <button type="button">Outside grid</button>
+        <DataGrid {...createTooltipProps()} />
+      </>,
+    );
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    focusTooltipTrigger(trigger);
+
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+    act(() => {
+      screen.getByRole("button", { name: "Outside grid" }).focus();
+    });
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("dismisses a tooltip with Escape without moving focus", () => {
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    focusTooltipTrigger(trigger);
+
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+    expect(fireEvent.keyDown(trigger, { key: "Escape" })).toBe(false);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it("does not reopen a dismissed tooltip without another interaction", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    focusTooltipTrigger(trigger);
+
+    fireEvent.keyDown(trigger, { key: "Escape" });
+
+    advanceTooltipTime(2000);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it("associates the visible tooltip with its trigger", () => {
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    focusTooltipTrigger(trigger);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip.id).not.toBe("");
+
+    expect(trigger.getAttribute("aria-describedby")?.split(/\s+/)).toContain(tooltip.id);
+
+    expect(trigger).toHaveAccessibleDescription("Add filter F");
+  });
+
+  it("removes the tooltip description when the tooltip closes", () => {
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    focusTooltipTrigger(trigger);
+
+    const tooltipId = screen.getByRole("tooltip").id;
+
+    fireEvent.keyDown(trigger, { key: "Escape" });
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    expect(trigger.getAttribute("aria-describedby")?.split(/\s+/) ?? []).not.toContain(tooltipId);
+  });
+
+  it("preserves an existing accessible description after dismissal", () => {
+    render(
+      <>
+        <span id="existing-filter-description">Filter description</span>
+
+        <DataGrid {...createTooltipProps()} />
+      </>,
+    );
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    trigger.setAttribute("aria-describedby", "existing-filter-description");
+
+    focusTooltipTrigger(trigger);
+
+    const tooltipId = screen.getByRole("tooltip").id;
+
+    const descriptions = trigger.getAttribute("aria-describedby")?.split(/\s+/);
+
+    expect(descriptions).toContain("existing-filter-description");
+    expect(descriptions).toContain(tooltipId);
+
+    fireEvent.keyDown(trigger, { key: "Escape" });
+
+    expect(trigger).toHaveAttribute("aria-describedby", "existing-filter-description");
+  });
+
+  it("dismisses the tooltip when View settings opens", () => {
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("View settings");
+
+    focusTooltipTrigger(trigger);
+
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+    fireEvent.click(trigger);
+
+    expect(screen.getByRole("menu", { name: "View settings" })).toBeInTheDocument();
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("does not show toolbar tooltips while View settings is open", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    fireEvent.click(getTooltipTrigger("View settings"));
+
+    expect(screen.getByRole("menu", { name: "View settings" })).toBeInTheDocument();
+
+    hoverTooltipTrigger(getTooltipTrigger("Add filter"));
+
+    advanceTooltipTime(1000);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("cancels a pending tooltip when the Filter editor opens", () => {
+    vi.useFakeTimers();
+
+    const props = createTooltipProps();
+
+    const { rerender } = render(<DataGrid {...props} />);
+
+    hoverTooltipTrigger(getTooltipTrigger("Add filter"));
+
+    advanceTooltipTime(250);
+
+    rerender(
+      <DataGrid
+        {...props}
+        filter={{
+          ...props.filter,
+          open: true,
+        }}
+      />,
+    );
+
+    advanceTooltipTime(500);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("dismisses an active tooltip when the Sort editor opens", () => {
+    vi.useFakeTimers();
+
+    const props = createTooltipProps();
+
+    const { rerender } = render(<DataGrid {...props} />);
+
+    hoverTooltipTrigger(getTooltipTrigger("Sort"));
+
+    advanceTooltipTime(500);
+
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+    rerender(
+      <DataGrid
+        {...props}
+        sortAction={{
+          ...props.sortAction,
+          open: true,
+        }}
+      />,
+    );
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("cleans up a pending tooltip timer when DataGrid unmounts", () => {
+    vi.useFakeTimers();
+
+    const { unmount } = render(<DataGrid {...createTooltipProps()} />);
+
+    hoverTooltipTrigger(getTooltipTrigger("Add filter"));
+
+    advanceTooltipTime(250);
+
+    unmount();
+
+    advanceTooltipTime(1000);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("removes an active tooltip portal when DataGrid unmounts", () => {
+    vi.useFakeTimers();
+
+    const { unmount } = render(<DataGrid {...createTooltipProps()} />);
+
+    hoverTooltipTrigger(getTooltipTrigger("Add filter"));
+
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip.parentElement).toBe(document.body);
+
+    unmount();
+
+    expect(tooltip).not.toBeInTheDocument();
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+  it("positions the tooltip below and centered on its trigger", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    mockTooltipGeometry(trigger, new DOMRect(200, 100, 32, 32));
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip.style.left).toBe("156px");
+    expect(tooltip.style.top).toBe("136px");
+    expect(tooltip.style.visibility).toBe("visible");
+  });
+
+  it("flips the tooltip above its trigger near the viewport bottom", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+    const { height } = getTooltipViewport();
+
+    mockTooltipGeometry(trigger, new DOMRect(200, height - 40, 32, 32));
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    expect(screen.getByRole("tooltip").style.top).toBe(`${height - 72}px`);
+  });
+
+  it("keeps the tooltip inside the left viewport boundary", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    mockTooltipGeometry(trigger, new DOMRect(0, 100, 32, 32));
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    expect(screen.getByRole("tooltip").style.left).toBe("8px");
+  });
+
+  it("keeps the tooltip inside the right viewport boundary", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+    const { width } = getTooltipViewport();
+
+    mockTooltipGeometry(trigger, new DOMRect(width - 32, 100, 32, 32));
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    expect(screen.getByRole("tooltip").style.left).toBe(`${width - 128}px`);
+  });
+
+  it("repositions an active tooltip when the window resizes", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    mockTooltipGeometry(trigger, new DOMRect(200, 100, 32, 32));
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip.style.left).toBe("156px");
+
+    vi.mocked(trigger.getBoundingClientRect).mockImplementation(function (this: Element) {
+      if (this === trigger) {
+        return new DOMRect(300, 150, 32, 32);
+      }
+
+      return new DOMRect(0, 0, 120, 28);
+    });
+
+    fireEvent(window, new Event("resize"));
+
+    expect(tooltip.style.left).toBe("256px");
+    expect(tooltip.style.top).toBe("186px");
+  });
+
+  it("repositions an active tooltip when the window scrolls", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    mockTooltipGeometry(trigger, new DOMRect(200, 100, 32, 32));
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip.style.top).toBe("136px");
+
+    vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(200, 60, 32, 32));
+
+    fireEvent.scroll(window);
+
+    expect(tooltip.style.top).toBe("96px");
+  });
+
+  it("updates the visible tooltip when its label changes", async () => {
+    const props = createTooltipProps();
+
+    const { rerender } = render(<DataGrid {...props} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    focusTooltipTrigger(trigger);
+
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Add filter");
+
+    rerender(
+      <DataGrid
+        {...props}
+        filter={{
+          ...props.filter,
+          disabled: true,
+          disabledReason: "Filtering is unavailable",
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Filtering is unavailable");
+    });
+  });
+
+  it("dismisses an active tooltip when its trigger is removed", async () => {
+    const props = createTooltipProps();
+
+    const { rerender } = render(<DataGrid {...props} />);
+
+    focusTooltipTrigger(getTooltipTrigger("Add filter"));
+
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+    rerender(<DataGrid {...props} filter={undefined} />);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    });
+  });
+
+  it("does not show a pending tooltip after its trigger is removed", () => {
+    vi.useFakeTimers();
+
+    const props = createTooltipProps();
+
+    const { rerender } = render(<DataGrid {...props} />);
+
+    hoverTooltipTrigger(getTooltipTrigger("Add filter"));
+
+    advanceTooltipTime(250);
+
+    rerender(<DataGrid {...props} filter={undefined} />);
+
+    advanceTooltipTime(500);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("shows the disabled reason for an unavailable Filter action", () => {
+    vi.useFakeTimers();
+
+    const props = createTooltipProps();
+
+    render(
+      <DataGrid
+        {...props}
+        filter={{
+          ...props.filter,
+          disabled: true,
+          disabledReason: "Filtering is unavailable",
+        }}
+      />,
+    );
+
+    const trigger = getTooltipTrigger("Filtering is unavailable");
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Filtering is unavailable");
+
+    fireEvent.click(trigger);
+
+    expect(props.filter.onOpen).not.toHaveBeenCalled();
+  });
+
+  it("copies the trigger theme values to the tooltip portal", () => {
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    trigger.style.setProperty("--zb-text", "#e2e8f0");
+    trigger.style.setProperty("--zb-surface", "#0f172a");
+    trigger.style.setProperty("--zb-shadow-md", "0 4px 8px rgb(0 0 0 / 0.2)");
+    trigger.style.fontFamily = "Arial";
+
+    focusTooltipTrigger(trigger);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip.style.getPropertyValue("--zb-grid-tooltip-bg")).toBe("#e2e8f0");
+
+    expect(tooltip.style.getPropertyValue("--zb-grid-tooltip-fg")).toBe("#0f172a");
+
+    expect(tooltip.style.getPropertyValue("--zb-grid-tooltip-shadow")).toBe(
+      "0 4px 8px rgb(0 0 0 / 0.2)",
+    );
+
+    expect(tooltip.style.fontFamily).toBe("Arial");
+  });
+
+  it("uses a changed trigger label when a pending tooltip appears", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Add filter");
+
+    hoverTooltipTrigger(trigger);
+
+    advanceTooltipTime(250);
+
+    trigger.setAttribute("data-grid-tooltip", "Updated filter label");
+
+    advanceTooltipTime(250);
+
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Updated filter label");
   });
 });

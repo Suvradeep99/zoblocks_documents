@@ -247,5 +247,6 @@ export const SANDBOXES: ReadonlySet<string> = new Set<string>([
 
 /** Examples without one, and why. */
 export const NOT_RUNNABLE: Readonly<Record<string, string>> = {
-  "data-grid/toolbar-layout": "Written inline in data-grid's metadata; move it to examples/data-grid/toolbar-layout.tsx to run it."
+  "data-grid/toolbar-layout": "Written inline in data-grid's metadata; move it to examples/data-grid/toolbar-layout.tsx to run it.",
+  "data-grid/built-in-toolbar": "Written inline in data-grid's metadata; move it to examples/data-grid/built-in-toolbar.tsx to run it."
 };

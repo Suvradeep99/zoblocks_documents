@@ -14,22 +14,7 @@
  */
 
 import * as React from "react";
-import {
-  ArrowDownUp,
-  ChevronsLeft,
-  ChevronsRight,
-  ChevronDown,
-  ChevronUp,
-  Check,
-  Ellipsis,
-  Filter,
-  Maximize2,
-  Minimize2,
-  Search,
-  SlidersHorizontal,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Check, Trash2 } from "lucide-react";
 import {
   DataGrid,
   sortGridRows,
@@ -243,33 +228,6 @@ const DEFAULT_SEARCH_SCOPE: readonly SearchableFieldKey[] = [
   "due",
   "clinician",
 ];
-
-function getEffectiveSearchScope(config?: SearchScopeConfig) {
-  if (!config) {
-    return { fields: DEFAULT_SEARCH_SCOPE, blocked: false };
-  }
-
-  const eligibleFields = config.fields.filter((field) => !field.disabled);
-  const eligibleKeys = new Set(eligibleFields.map((field) => field.key));
-
-  const selected = config.selected.filter((key) => eligibleKeys.has(key));
-
-  if (selected.length > 0) {
-    return { fields: selected, blocked: false };
-  }
-
-  if (config.zeroSelectedBehavior === "block") {
-    return { fields: [], blocked: true };
-  }
-
-  if (config.zeroSelectedBehavior === "default") {
-    const defaults = (config.defaultSelected ?? []).filter((key) => eligibleKeys.has(key));
-
-    return { fields: defaults, blocked: defaults.length === 0 };
-  }
-
-  return { fields: [], blocked: false };
-}
 
 /** The props every example shares; each overrides only what it is about. */
 const BASE = {
@@ -494,17 +452,37 @@ export function ExportSurface() {
  * selection, so every event has something to fire on.
  */
 
-type SavedViewName = "Overview" | "Patients" | "Appointments";
+type SavedViewName = string;
+
+const DEFAULT_SAVED_VIEW_NAMES = ["Overview", "Patients", "Appointments"] as const;
+
+type DefaultSavedViewName = (typeof DEFAULT_SAVED_VIEW_NAMES)[number];
 
 type SavedViewConfig = {
   filter: string;
   sort: readonly string[];
   groupBy: string;
   columns: string;
-  density: string;
+  density: "Comfortable" | "Regular" | "Compact";
 };
 
-const SAVED_VIEW_CONFIGS: Record<SavedViewName, SavedViewConfig> = {
+type SavedViewNotification = {
+  message: string;
+  undo?:
+    | {
+        kind: "overwrite";
+        view: SavedViewName;
+        previousConfig: SavedViewConfig;
+      }
+    | {
+        kind: "create";
+        view: SavedViewName;
+        previousView: SavedViewName;
+        previousConfig: SavedViewConfig;
+      };
+};
+
+const SAVED_VIEW_CONFIGS: Record<DefaultSavedViewName, SavedViewConfig> = {
   Overview: {
     filter: "Active clients",
     sort: ["PHQ-9 · High to Low"],
@@ -545,17 +523,30 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
   const [groupEditorOpen, setGroupEditorOpen] = React.useState(false);
   const [groupAnnouncement, setGroupAnnouncement] = React.useState("");
   const [columnPinning, setColumnPinning] = React.useState<DataGridColumnPinning>({});
-  const [hiddenColumns, setHiddenColumns] = React.useState<readonly string[]>([]);
-  const [manageColumnsOpen, setManageColumnsOpen] = React.useState(false);
-  const [columnSearch, setColumnSearch] = React.useState("");
   const [held, setHeld] = React.useState<readonly CaseloadRow[]>(ARRIVALS);
-  const [toolbarExpanded, setToolbarExpanded] = React.useState(true);
-  const [isFullScreen, setIsFullScreen] = React.useState(false);
-  const [saveMenuOpen, setSaveMenuOpen] = React.useState(false);
   const [selectedView, setSelectedView] = React.useState<SavedViewName>("Overview");
   const [savedViewConfigs, setSavedViewConfigs] = React.useState<
     Record<SavedViewName, SavedViewConfig>
   >(() => ({ ...SAVED_VIEW_CONFIGS }));
+
+  const [customViewNames, setCustomViewNames] = React.useState<readonly SavedViewName[]>([]);
+  const [saveViewDialog, setSaveViewDialog] = React.useState<"new" | "another" | null>(null);
+
+  const [newViewName, setNewViewName] = React.useState("");
+  const [destinationView, setDestinationView] = React.useState<SavedViewName>("");
+
+  const [saveViewError, setSaveViewError] = React.useState("");
+  const [savedViewNotification, setSavedViewNotification] =
+    React.useState<SavedViewNotification | null>(null);
+
+  const saveViewDialogRef = React.useRef<HTMLDialogElement>(null);
+  const saveViewDialogTriggerRef = React.useRef<HTMLElement | null>(null);
+  const saveViewDialogTitleId = React.useId();
+  const saveViewDialogDescriptionId = React.useId();
+  const saveViewFieldId = React.useId();
+  const saveViewErrorId = React.useId();
+
+  const allSavedViewNames = [...DEFAULT_SAVED_VIEW_NAMES, ...customViewNames];
 
   const [viewConfig, setViewConfig] = React.useState<SavedViewConfig>({
     ...SAVED_VIEW_CONFIGS.Overview,
@@ -617,11 +608,7 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
   } | null>(null);
   const [viewAnnouncement, setViewAnnouncement] = React.useState("");
   const [sortAnnouncement, setSortAnnouncement] = React.useState("");
-  const viewButtonRefs = React.useRef<Record<SavedViewName, HTMLButtonElement | null>>({
-    Overview: null,
-    Patients: null,
-    Appointments: null,
-  });
+  const viewButtonRefs = React.useRef<Partial<Record<SavedViewName, HTMLElement | null>>>({});
   const focusSelectedViewRef = React.useRef(false);
   const keepEditingRef = React.useRef<HTMLButtonElement>(null);
   const discardChangesRef = React.useRef<HTMLButtonElement>(null);
@@ -645,25 +632,8 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
   }, [advancedEditorOpen, draftAdvancedConditions.length]);
   const sortButtonRef = React.useRef<HTMLButtonElement>(null);
   const riskScreenValueRef = React.useRef<HTMLSelectElement>(null);
-  const manageColumnsTriggerRef = React.useRef<HTMLButtonElement>(null);
-  const manageColumnsSearchRef = React.useRef<HTMLInputElement>(null);
-  const manageColumnsDrawerRef = React.useRef<HTMLElement>(null);
-  const wasManageColumnsOpenRef = React.useRef(false);
-  const [searchOpen, setSearchOpen] = React.useState(false);
-  const [searchSettingsOpen, setSearchSettingsOpen] = React.useState(false);
-  const [searchScopeAnnouncement, setSearchScopeAnnouncement] = React.useState("");
-  const searchSettingsTriggerRef = React.useRef<HTMLButtonElement>(null);
-  const [searchQuery, setSearchQuery] = React.useState("");
+  // The host owns matching records; DataGrid owns search interaction state.
   const [searchResults, setSearchResults] = React.useState<CaseloadRow[] | null>(null);
-  const [searchPending, setSearchPending] = React.useState(false);
-  const [searchError, setSearchError] = React.useState<string | null>(null);
-  const [searchRetryCount, setSearchRetryCount] = React.useState(0);
-  const [searchResultCount, setSearchResultCount] = React.useState<number | null>(null);
-  const searchInputRef = React.useRef<HTMLInputElement>(null);
-  const searchRequestRef = React.useRef(0);
-  const searchContainerRef = React.useRef<HTMLDivElement>(null);
-  const searchTriggerRef = React.useRef<HTMLButtonElement>(null);
-  const shouldRestoreSearchFocusRef = React.useRef(true);
 
   const draftModified = JSON.stringify(draftSort) !== JSON.stringify(committedSort);
 
@@ -696,6 +666,12 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
   );
 
   const filterUsage = getFilterUsage(committedSimpleConditions, committedAdvancedConditions);
+  const appliedFilterCount =
+    committedSimpleConditions.filter(
+      (condition) => condition.field === "status" && (condition.value?.length ?? 0) > 0,
+    ).length +
+    Number(committedAdvancedConditions.length > 0) +
+    Number(committedRiskScreenValue !== null);
 
   const openSimpleFieldPicker = () => {
     setDraftSimpleConditions([...committedSimpleConditions]);
@@ -935,7 +911,7 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
         return null;
     }
   };
-  const savedBaseline = savedViewConfigs[selectedView];
+  const savedBaseline = savedViewConfigs[selectedView] ?? SAVED_VIEW_CONFIGS.Overview;
 
   const getGroupFieldLabel = (key: string) => {
     switch (key) {
@@ -1003,6 +979,12 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
   const viewModified = JSON.stringify(viewConfig) !== JSON.stringify(savedBaseline);
 
   const isProtectedView = selectedView === "Overview";
+  const visibleSavedViewNames: readonly SavedViewName[] = DEFAULT_SAVED_VIEW_NAMES;
+
+  const overflowSavedViewNames: readonly SavedViewName[] = customViewNames;
+  const eligibleDestinationViews = allSavedViewNames.filter(
+    (view) => view !== "Overview" && view !== selectedView,
+  );
   React.useEffect(() => {
     if (pendingExit) {
       if (pendingExit === "sort") {
@@ -1028,6 +1010,32 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
   }, [pendingExit, selectedView]);
 
   React.useEffect(() => {
+    const dialog = saveViewDialogRef.current;
+
+    if (!dialog) return;
+
+    if (saveViewDialog) {
+      if (!dialog.open) {
+        dialog.showModal();
+      }
+
+      dialog.querySelector<HTMLElement>("[data-save-view-initial-focus]")?.focus();
+    } else if (dialog.open) {
+      dialog.close();
+
+      const trigger = saveViewDialogTriggerRef.current;
+
+      if (trigger?.isConnected) {
+        trigger.focus();
+      } else {
+        viewButtonRefs.current[selectedView]?.focus();
+      }
+
+      saveViewDialogTriggerRef.current = null;
+    }
+  }, [saveViewDialog, selectedView]);
+
+  React.useEffect(() => {
     if (riskScreenEditorOpen) {
       riskScreenValueRef.current?.focus();
     }
@@ -1051,214 +1059,74 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
     };
   }, [statusValuePickerOpen]);
 
-  React.useEffect(() => {
-    if (manageColumnsOpen) {
-      manageColumnsSearchRef.current?.focus();
-      wasManageColumnsOpenRef.current = true;
-    } else if (wasManageColumnsOpenRef.current) {
-      manageColumnsTriggerRef.current?.focus();
-      wasManageColumnsOpenRef.current = false;
-    }
-  }, [manageColumnsOpen]);
+  // Adapt the Playground's typed search configuration to the generic DataGrid API.
+  const gridSearch: NonNullable<GridProps["search"]> = {
+    label: "Search records",
+    placeholder: "Search records...",
+    debounceMs: 300,
 
-  React.useEffect(() => {
-    if (searchOpen) {
-      searchInputRef.current?.focus();
-    }
-  }, [searchOpen]);
+    scope: searchScope
+      ? {
+          fields: searchScope.fields,
+          selected: searchScope.selected,
+          zeroSelectedBehavior: searchScope.zeroSelectedBehavior,
+          defaultSelected: searchScope.defaultSelected,
+          rerunOnSelectionChange: searchScope.rerunOnSelectionChange,
 
-  React.useEffect(() => {
-    if (!searchOpen) return;
+          onSelectionChange: (selected) => {
+            const selectedKeys = DEFAULT_SEARCH_SCOPE.filter((key) => selected.includes(key));
 
-    const handleOutsidePointerDown = (event: PointerEvent) => {
-      if (searchContainerRef.current?.contains(event.target as Node)) {
-        return;
-      }
-      setSearchSettingsOpen(false);
+            searchScope.onSelectionChange(selectedKeys);
+          },
+        }
+      : undefined,
 
-      // Preserve an active query when the user clicks elsewhere.
-      if (searchQuery.trim() !== "") {
-        return;
-      }
+    onSearch: async ({ query, fields, signal }) => {
+      // Preserve the Playground's simulated request latency.
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 350);
+      });
 
-      // Collapse only when the query is empty.
-      shouldRestoreSearchFocusRef.current = false;
-      setSearchOpen(false);
-    };
+      if (signal.aborted) return {};
 
-    document.addEventListener("pointerdown", handleOutsidePointerDown);
+      const permittedFields = searchScope
+        ? DEFAULT_SEARCH_SCOPE.filter((key) => fields.includes(key))
+        : DEFAULT_SEARCH_SCOPE;
 
-    return () => {
-      document.removeEventListener("pointerdown", handleOutsidePointerDown);
-    };
-  }, [searchOpen, searchQuery]);
+      await searchScope?.onSearch?.(query, permittedFields);
 
-  React.useEffect(() => {
-    if (!searchSettingsOpen) return;
+      if (signal.aborted) return {};
 
-    const handleSettingsKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setSearchSettingsOpen(false);
-        searchSettingsTriggerRef.current?.focus();
-      }
-    };
+      const normalizedQuery = query.trim().toLocaleLowerCase();
 
-    document.addEventListener("keydown", handleSettingsKeyDown);
+      const matches = CASELOAD_FULL.filter((row) =>
+        permittedFields.some((key) =>
+          SEARCHABLE_FIELD_VALUES[key](row).toLocaleLowerCase().includes(normalizedQuery),
+        ),
+      );
 
-    return () => {
-      document.removeEventListener("keydown", handleSettingsKeyDown);
-    };
-  }, [searchSettingsOpen]);
+      if (signal.aborted) return {};
 
-  const wasSearchOpenRef = React.useRef(false);
+      setSearchResults(matches);
 
-  React.useEffect(() => {
-    if (wasSearchOpenRef.current && !searchOpen) {
-      if (shouldRestoreSearchFocusRef.current) {
-        searchTriggerRef.current?.focus();
-      }
+      return { total: matches.length };
+    },
 
-      shouldRestoreSearchFocusRef.current = true;
-    }
-
-    wasSearchOpenRef.current = searchOpen;
-  }, [searchOpen]);
-
-  const effectiveSearchScope = getEffectiveSearchScope(searchScope);
-  const effectiveScopeKey = JSON.stringify(effectiveSearchScope.fields);
-
-  const searchAuthorizationKey = JSON.stringify(
-    searchScope?.fields.filter((field) => !field.disabled).map((field) => field.key) ?? [],
-  );
-
-  const searchEffectScopeKey = searchScope?.rerunOnSelectionChange ? effectiveScopeKey : "";
-  const selectableSearchFields = searchScope?.fields ?? [];
-  const showSearchSettings = selectableSearchFields.filter((field) => !field.disabled).length > 1;
-  React.useEffect(() => {
-    if (!showSearchSettings) {
-      setSearchSettingsOpen(false);
-    }
-  }, [showSearchSettings]);
-  const handleSearchScopeToggle = (key: SearchableFieldKey, checked: boolean) => {
-    if (!searchScope) return;
-
-    const eligibleKeys = new Set(
-      searchScope.fields.filter((field) => !field.disabled).map((field) => field.key),
-    );
-
-    if (!eligibleKeys.has(key)) return;
-
-    const nextSelected = new Set(
-      searchScope.selected.filter((selectedKey) => eligibleKeys.has(selectedKey)),
-    );
-
-    if (checked) {
-      nextSelected.add(key);
-    } else {
-      nextSelected.delete(key);
-    }
-
-    if (nextSelected.size === 0 && searchScope.zeroSelectedBehavior === "block") {
-      return;
-    }
-
-    searchScope.onSelectionChange([...nextSelected]);
-    setSearchScopeAnnouncement("Search scope updated.");
-  };
-  React.useEffect(() => {
-    const requestId = ++searchRequestRef.current;
-    const query = searchQuery.trim().toLocaleLowerCase();
-
-    setSearchPending(false);
-
-    if (!query) {
+    onClear: () => {
       setSearchResults(null);
-      setSearchResultCount(null);
-      setSearchError(null);
-
-      return () => {
-        if (searchRequestRef.current === requestId) {
-          searchRequestRef.current++;
-        }
-      };
-    }
-
-    let requestTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const debounceTimer = setTimeout(() => {
-      if (requestId !== searchRequestRef.current) return;
-
-      setSearchPending(true);
-      setSearchError(null);
-
-      requestTimer = setTimeout(async () => {
-        if (requestId !== searchRequestRef.current) return;
-
-        try {
-          if (effectiveSearchScope.blocked) {
-            throw new Error("No permitted search fields are available.");
-          }
-
-          // Await the host request. A rejection represents an incomplete search.
-          await searchScope?.onSearch?.(searchQuery.trim(), effectiveSearchScope.fields);
-
-          if (requestId !== searchRequestRef.current) return;
-
-          const matches = CASELOAD_FULL.filter((row) =>
-            effectiveSearchScope.fields.some((key) =>
-              SEARCHABLE_FIELD_VALUES[key](row).toLocaleLowerCase().includes(query),
-            ),
-          );
-
-          setSearchResults(matches);
-          setSearchResultCount(matches.length);
-          setSearchError(null);
-        } catch {
-          if (requestId !== searchRequestRef.current) return;
-
-          setSearchError("Search could not be completed. Please try again.");
-        } finally {
-          if (requestId === searchRequestRef.current) {
-            setSearchPending(false);
-          }
-        }
-      }, 350);
-    }, 300);
-
-    return () => {
-      clearTimeout(debounceTimer);
-
-      if (requestTimer !== undefined) {
-        clearTimeout(requestTimer);
-      }
-
-      if (searchRequestRef.current === requestId) {
-        searchRequestRef.current++;
-      }
-    };
-  }, [searchQuery, searchEffectScopeKey, searchAuthorizationKey, searchRetryCount]);
+    },
+  };
   const handleShowCriteria = () => {
     setCriteriaVisible(true);
     setEditorOpen(false);
   };
 
   const applyViewSelection = (view: SavedViewName) => {
+    if (!allSavedViewNames.includes(view)) return;
+
     const nextConfig = savedViewConfigs[view];
 
-    // Invalidate any outstanding request from the outgoing view immediately.
-    searchRequestRef.current++;
-
-    // Temporary Search state is not part of the Saved View.
-    shouldRestoreSearchFocusRef.current = false;
-    setSearchSettingsOpen(false);
-    setSearchQuery("");
-    setSearchResults(null);
-    setSearchResultCount(null);
-    setSearchError(null);
-    setSearchPending(false);
-    setSearchOpen(false);
+    if (!nextConfig) return;
 
     // Load the destination view's saved configuration.
     setSelectedView(view);
@@ -1266,7 +1134,7 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
     setCommittedSort([...nextConfig.sort]);
     setDraftSort([...nextConfig.sort]);
     setSort(getPrimarySort(nextConfig.sort));
-    setSaveMenuOpen(false);
+
     setEditorOpen(false);
     setCriteriaVisible(true);
 
@@ -1276,7 +1144,7 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
   };
 
   const handleSelectView = (view: SavedViewName) => {
-    if (view === selectedView) return;
+    if (view === selectedView || !allSavedViewNames.includes(view)) return;
 
     // Protect both unapplied editor changes and unsaved view-owned settings.
     if (draftModified || viewModified) {
@@ -1418,24 +1286,222 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
     setPendingExit(null);
   };
 
-  const handleSaveView = () => {
-    if (isProtectedView || !viewModified) return;
+  const handleOpenSaveAsNew = () => {
+    saveViewDialogTriggerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    setNewViewName("");
+    setSaveViewError("");
+    setSaveViewDialog("new");
+  };
+
+  const handleOpenSaveToAnother = () => {
+    saveViewDialogTriggerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    setDestinationView("");
+    setSaveViewError("");
+    setSaveViewDialog("another");
+  };
+
+  const handleCloseSaveViewDialog = () => {
+    setSaveViewDialog(null);
+    setSaveViewError("");
+  };
+
+  const handleCreateSavedView = () => {
+    const name = newViewName.trim();
+
+    if (!name) {
+      setSaveViewError("Enter a view name.");
+      return;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(Object.prototype, name)) {
+      setSaveViewError("This view name is reserved. Choose another name.");
+      return;
+    }
+
+    if (allSavedViewNames.some((view) => view.toLowerCase() === name.toLowerCase())) {
+      setSaveViewError("A view with this name already exists.");
+      return;
+    }
+
+    const nextConfig: SavedViewConfig = {
+      ...viewConfig,
+      sort: [...viewConfig.sort],
+    };
 
     setSavedViewConfigs((current) => ({
       ...current,
-      [selectedView]: { ...viewConfig, sort: [...viewConfig.sort] },
+      [name]: nextConfig,
     }));
-    setSaveMenuOpen(false);
+
+    setCustomViewNames((current) => [...current, name]);
+    setSelectedView(name);
+    setViewConfig(nextConfig);
+
+    setSaveViewDialog(null);
+    setSaveViewError("");
+
+    saveViewDialogTriggerRef.current = null;
+
+    setSavedViewNotification({
+      message: `${name} created and now showing.`,
+      undo: {
+        kind: "create",
+        view: name,
+        previousView: selectedView,
+        previousConfig: {
+          ...viewConfig,
+          sort: [...viewConfig.sort],
+        },
+      },
+    });
+
+    focusSelectedViewRef.current = true;
+  };
+
+  const handleSaveToAnotherView = () => {
+    if (!eligibleDestinationViews.includes(destinationView)) {
+      setSaveViewError("Select an eligible destination view.");
+      return;
+    }
+
+    const previousConfig = savedViewConfigs[destinationView];
+
+    if (!previousConfig) {
+      setSaveViewError("The destination view is unavailable.");
+      return;
+    }
+
+    setSavedViewConfigs((current) => ({
+      ...current,
+      [destinationView]: {
+        ...viewConfig,
+        sort: [...viewConfig.sort],
+      },
+    }));
+
+    setSaveViewDialog(null);
+    setSaveViewError("");
+
+    setSavedViewNotification({
+      message: `${destinationView} saved.`,
+      undo: {
+        kind: "overwrite",
+        view: destinationView,
+        previousConfig: {
+          ...previousConfig,
+          sort: [...previousConfig.sort],
+        },
+      },
+    });
+  };
+
+  const handleSaveView = () => {
+    if (isProtectedView || !viewModified) return;
+
+    const previousConfig = savedViewConfigs[selectedView];
+
+    if (!previousConfig) return;
+
+    setSavedViewConfigs((current) => ({
+      ...current,
+      [selectedView]: {
+        ...viewConfig,
+        sort: [...viewConfig.sort],
+      },
+    }));
+
+    setSavedViewNotification({
+      message: `${selectedView} saved.`,
+      undo: {
+        kind: "overwrite",
+        view: selectedView,
+        previousConfig: {
+          ...previousConfig,
+          sort: [...previousConfig.sort],
+        },
+      },
+    });
+  };
+
+  const handleUndoSavedView = () => {
+    const undo = savedViewNotification?.undo;
+
+    if (!undo) return;
+
+    if (undo.kind === "create") {
+      if (!customViewNames.includes(undo.view)) return;
+
+      if (selectedView === undo.view && (viewModified || draftModified)) {
+        setSavedViewNotification({
+          ...savedViewNotification,
+          message: "Revert your current changes before undoing view creation.",
+        });
+        return;
+      }
+
+      setSavedViewConfigs((current) => {
+        const next = { ...current };
+
+        delete next[undo.view];
+
+        return next;
+      });
+
+      setCustomViewNames((current) => current.filter((view) => view !== undo.view));
+
+      if (selectedView === undo.view) {
+        const previousConfig = undo.previousConfig;
+
+        setSelectedView(undo.previousView);
+
+        setViewConfig({
+          ...previousConfig,
+          sort: [...previousConfig.sort],
+        });
+
+        setCommittedSort([...previousConfig.sort]);
+        setDraftSort([...previousConfig.sort]);
+        setSort(getPrimarySort(previousConfig.sort));
+
+        setEditorOpen(false);
+        setPendingView(null);
+
+        focusSelectedViewRef.current = true;
+      }
+
+      setSavedViewNotification({
+        message: `Creation undone for ${undo.view}.`,
+      });
+
+      return;
+    }
+
+    setSavedViewConfigs((current) => ({
+      ...current,
+      [undo.view]: {
+        ...undo.previousConfig,
+        sort: [...undo.previousConfig.sort],
+      },
+    }));
+
+    setSavedViewNotification({
+      message: `Save undone for ${undo.view}.`,
+    });
   };
 
   const handleRevertView = () => {
     const baseline = savedViewConfigs[selectedView];
 
+    if (!baseline) return;
+
     setViewConfig({ ...baseline, sort: [...baseline.sort] });
     setCommittedSort([...baseline.sort]);
     setDraftSort([...baseline.sort]);
     setSort(getPrimarySort(baseline.sort));
-    setSaveMenuOpen(false);
   };
 
   const handleHeaderSortChange = (next: GridSort | null) => {
@@ -1507,761 +1573,123 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
     }
   });
 
-  const hasSearchQuery = searchQuery.trim().length > 0;
-
-  const showInitialSearchLoading = hasSearchQuery && searchPending && searchResults === null;
-
-  const showSearchError = hasSearchQuery && searchError !== null;
-
-  const showNoSearchResults =
-    hasSearchQuery &&
-    !searchPending &&
-    searchError === null &&
-    searchResults !== null &&
-    searchResults.length === 0;
-
   const sortedRows = sortRules.reduceRight((currentRows, rule) => {
     const column = CASELOAD_COLUMNS.find((candidate) => candidate.key === rule.key);
     return sortGridRows(currentRows, column, rule.direction);
   }, searchResults ?? CASELOAD_FULL);
 
-  const rows = showInitialSearchLoading ? [] : sortedRows.slice(0, 12);
+  const rows = sortedRows.slice(0, 12);
 
   const coverage = {
     shown: rows.length,
-    total: searchResultCount ?? (hasSearchQuery ? ("unknown" as const) : CASELOAD_FULL.length),
+    total: searchResults?.length ?? CASELOAD_FULL.length,
     noun: "clients",
   };
   return (
     <>
-      <div
-        className={
-          isFullScreen
-            ? "fixed inset-0 z-40 h-dvh w-screen overflow-auto bg-paper p-4 sm:p-6"
-            : "w-full"
-        }
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && isFullScreen) {
-            event.preventDefault();
-            setIsFullScreen(false);
-          }
-        }}
-      >
+      <div className="w-full">
         <Grid
-          columns={(selectedView === "Patients"
-            ? CASELOAD_COLUMNS_DOC
-            : CASELOAD_COLUMNS_WIDE
-          ).filter((column) => !hiddenColumns.includes(column.key))}
+          savedViews={{
+            items: visibleSavedViewNames.map((view) => ({
+              key: view,
+              label: view,
+              dirty: selectedView === view && viewModified,
+            })),
+            moreItems: overflowSavedViewNames.map((view) => ({
+              key: view,
+              label: view,
+              dirty: selectedView === view && viewModified,
+            })),
+            moreStatus: "ready",
+            saveChanges: {
+              modified: viewModified,
+              saveDisabled: isProtectedView,
+              saveDisabledReason: isProtectedView ? "The Overview view is protected." : undefined,
+              onSave: handleSaveView,
+              onSaveAsNew: handleOpenSaveAsNew,
+              onSaveToAnother: handleOpenSaveToAnother,
+              onRevert: handleRevertView,
+            },
+            selectedKey: selectedView,
+            onSelectionChange: handleSelectView,
+            onTriggerRef: (key, element) => {
+              viewButtonRefs.current[key] = element;
+            },
+          }}
+          search={gridSearch}
+          filter={{
+            open: simplePickerOpen,
+            onOpen: openSimpleFieldPicker,
+          }}
+          sortAction={{
+            open: editorOpen,
+            onOpen: handleOpenEditor,
+            onTriggerRef: (element) => {
+              sortButtonRef.current = element;
+            },
+          }}
+          viewSettings={{
+            modified: viewConfig.density !== savedBaseline.density,
+
+            viewName: selectedView,
+            nameLocked: isProtectedView,
+
+            onDensityChange: (density) =>
+              setViewConfig((current) => ({
+                ...current,
+                density:
+                  density === "compact"
+                    ? "Compact"
+                    : density === "regular"
+                      ? "Regular"
+                      : "Comfortable",
+              })),
+
+            onOpenGroup: handleOpenGroupEditor,
+
+            filterSummary:
+              appliedFilterCount === 0
+                ? "No filters"
+                : `${appliedFilterCount} ${appliedFilterCount === 1 ? "filter" : "filters"}`,
+
+            groupSummary: group ? getGroupFieldLabel(group.key) : "Not grouped",
+
+            sortSummary:
+              committedSort.length > 0
+                ? `${committedSort[0]}${
+                    committedSort.length > 1 ? ` +${committedSort.length - 1}` : ""
+                  }`
+                : "Not sorted",
+          }}
+          fullScreen
+          collapsibleToolbar
+          criteriaVisibility={{
+            visible: criteriaVisible,
+            onVisibilityChange: (visible) => {
+              if (visible) {
+                handleShowCriteria();
+              } else {
+                handleHideCriteria();
+              }
+            },
+          }}
+          density={
+            viewConfig.density === "Compact"
+              ? "compact"
+              : viewConfig.density === "Regular"
+                ? "regular"
+                : "comfortable"
+          }
+          columns={selectedView === "Patients" ? CASELOAD_COLUMNS_DOC : CASELOAD_COLUMNS_WIDE}
           rows={rows}
           coverage={coverage}
-          empty={
-            showInitialSearchLoading ? (
-              <div
-                role="status"
-                aria-live="polite"
-                className="flex flex-col items-center gap-2 py-5"
-              >
-                <span
-                  aria-hidden="true"
-                  className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--zb-grid-rule)] border-t-[var(--zb-grid-ink)]"
-                />
-                <h3 className="text-sm font-semibold text-ink">Searching Records...</h3>
-                <p className="text-xs text-[var(--zb-grid-muted)]">
-                  Searching the permitted fields. Please wait.
-                </p>
-              </div>
-            ) : showSearchError ? (
-              <div role="alert" className="flex flex-col items-center gap-2 py-5">
-                <span aria-hidden="true" className="text-lg text-red-600">
-                  !
-                </span>
-                <h3 className="text-sm font-semibold text-ink">Search Could Not Be Completed</h3>
-                <p className="max-w-sm text-xs text-[var(--zb-grid-muted)]">
-                  The search did not finish successfully. Check your connection and try again.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setSearchRetryCount((count) => count + 1)}
-                  className="mt-1 cursor-pointer rounded-md border border-[var(--zb-grid-rule)] px-3 py-1.5 text-xs font-semibold text-ink hover:bg-[var(--zb-grid-sunk)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--zb-grid-ink)]"
-                >
-                  Retry
-                </button>
-              </div>
-            ) : showNoSearchResults ? (
-              <div role="status" className="flex flex-col items-center gap-2 py-5">
-                <h3 className="text-sm font-semibold text-ink">No Matching Records</h3>
-                <p className="text-xs text-[var(--zb-grid-muted)]">
-                  Try a different search term or broaden your search.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery("");
-                    searchInputRef.current?.focus();
-                  }}
-                  className="mt-1 cursor-pointer rounded-md border border-[var(--zb-grid-rule)] px-3 py-1.5 text-xs font-semibold text-ink hover:bg-[var(--zb-grid-sunk)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--zb-grid-ink)]"
-                >
-                  Clear Search
-                </button>
-              </div>
-            ) : undefined
-          }
-
-          bodyStatus={
-            showSearchError && searchResults && searchResults.length > 0 ? (
-              <div className="flex items-center justify-between gap-3 py-3">
-                <div role="alert" className="flex items-center gap-2">
-                  <span aria-hidden="true" className="text-lg text-red-600">
-                    !
-                  </span>
-                  <div>
-                    <h3 className="text-sm font-semibold text-ink">
-                      Search Could Not Be Completed
-                    </h3>
-                    <p className="text-xs text-[var(--zb-grid-muted)]">
-                      Previous results are still shown. Check your connection and try again.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSearchRetryCount((count) => count + 1)}
-                  className="cursor-pointer rounded-md border border-[var(--zb-grid-rule)] px-3 py-1.5 text-xs font-semibold text-ink hover:bg-[var(--zb-grid-sunk)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--zb-grid-ink)]"
-                >
-                  Retry
-                </button>
-              </div>
-            ) : undefined
-          }
 
           toolbar={
-            <div
-              className={
-                isFullScreen
-                  ? "flex w-full flex-nowrap items-center justify-between gap-3"
-                  : "w-full min-w-0 overflow-x-auto"
-              }
-            >
-              <div
-                className={
-                  isFullScreen
-                    ? "contents"
-                    : "flex w-max min-w-full flex-nowrap items-center justify-between gap-3"
-                }
-              >
-                {/* Saved views */}
-                <div
-                  className={
-                    isFullScreen
-                      ? "flex flex-wrap items-center gap-3"
-                      : "flex shrink-0 flex-nowrap items-center gap-3"
-                  }
-                >
-                  <button
-                    type="button"
-                    ref={(node) => {
-                      viewButtonRefs.current.Overview = node;
-                    }}
-                    className={`cursor-pointer rounded-2xl border px-3 py-2 text-xs font-semibold ${
-                      selectedView === "Overview"
-                        ? "border-[var(--zb-grid-rule)] bg-[var(--zb-grid-sunk)]"
-                        : "border-[var(--zb-grid-rule)] text-[var(--zb-grid-muted)]"
-                    }`}
-                    aria-pressed={selectedView === "Overview"}
-                    onClick={() => handleSelectView("Overview")}
-                  >
-                    Overview
-                  </button>
-                  <button
-                    type="button"
-                    ref={(node) => {
-                      viewButtonRefs.current.Patients = node;
-                    }}
-                    className={`cursor-pointer rounded-2xl border px-3 py-2 text-xs ${
-                      selectedView === "Patients"
-                        ? "border-[var(--zb-grid-rule)] bg-[var(--zb-grid-sunk)] font-semibold"
-                        : "border-[var(--zb-grid-rule)] text-[var(--zb-grid-muted)]"
-                    }`}
-                    aria-pressed={selectedView === "Patients"}
-                    onClick={() => handleSelectView("Patients")}
-                  >
-                    Patients
-                  </button>
-                  <button
-                    type="button"
-                    ref={(node) => {
-                      viewButtonRefs.current.Appointments = node;
-                    }}
-                    className={`cursor-pointer rounded-2xl border px-3 py-2 text-xs ${
-                      selectedView === "Appointments"
-                        ? "border-[var(--zb-grid-rule)] bg-[var(--zb-grid-sunk)] font-semibold"
-                        : "border-[var(--zb-grid-rule)] text-[var(--zb-grid-muted)]"
-                    }`}
-                    aria-pressed={selectedView === "Appointments"}
-                    onClick={() => handleSelectView("Appointments")}
-                  >
-                    Appointments
-                  </button>
-                  <button
-                    type="button"
-                    className="flex items-center gap-1 cursor-pointer rounded-2xl border border-[var(--zb-grid-rule)] px-2 py-2 text-xs text-[var(--zb-grid-muted)]"
-                  >
-                    <Ellipsis size={16} />
-                    More
-                  </button>
-                </div>
-
-                {viewAnnouncement && (
-                  <span className="sr-only" role="status" aria-live="polite">
-                    {viewAnnouncement}
-                  </span>
-                )}
-
-                {/* Actions and view controls */}
-                <div
-                  className={
-                    isFullScreen
-                      ? "group flex min-w-0 max-w-full flex-nowrap items-center justify-start gap-3 overflow-x-auto [&>*]:shrink-0 sm:flex-wrap sm:justify-end sm:overflow-visible"
-                      : "group flex shrink-0 flex-nowrap items-center justify-start gap-3 [&>*]:shrink-0"
-                  }
-                >
-                  {/* Collapse/Expand toolbar */}
-                  <button
-                    type="button"
-                    aria-label={toolbarExpanded ? "Collapse toolbar" : "Expand toolbar"}
-                    title={toolbarExpanded ? "Collapse toolbar" : "Expand toolbar"}
-                    onClick={() => setToolbarExpanded((expanded) => !expanded)}
-                    className="inline-flex cursor-pointer items-center justify-center rounded-md border border-[var(--zb-grid-rule)] p-2 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--zb-grid-ink)]"
-                  >
-                    {toolbarExpanded ? <ChevronsLeft size={16} /> : <ChevronsRight size={16} />}
-                  </button>
-
-                  {/* Separator after Collapse/Expand */}
-                  <span aria-hidden="true" className="h-6 border-l border-[var(--zb-grid-rule)]" />
-
-                  {toolbarExpanded && (
-                    <>
-                      {viewModified && (
-                        <div className="relative inline-flex items-center">
-                          <button
-                            type="button"
-                            onClick={handleSaveView}
-                            disabled={isProtectedView}
-                            className="cursor-pointer rounded-l-md border border-[var(--zb-grid-rule)] bg-[var(--zb-grid-sunk)] px-3 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            Save Changes
-                          </button>
-
-                          <button
-                            type="button"
-                            aria-label="More save options"
-                            aria-expanded={saveMenuOpen}
-                            title="More save options"
-                            onClick={() => setSaveMenuOpen((open) => !open)}
-                            className="cursor-pointer rounded-r-md border border-l-0 border-[var(--zb-grid-rule)] bg-[var(--zb-grid-sunk)] p-2"
-                          >
-                            <ChevronDown size={14} aria-hidden="true" />
-                          </button>
-                          {saveMenuOpen && (
-                            <div
-                              role="menu"
-                              className="absolute right-0 top-full z-20 mt-1 min-w-40 rounded-md border border-[var(--zb-grid-rule)] bg-paper p-1 shadow-lg"
-                            >
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={handleRevertView}
-                                className="w-full cursor-pointer rounded px-3 py-2 text-left text-xs text-ink transition-colors hover:bg-[var(--zb-grid-sunk)]"
-                              >
-                                Revert changes
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                      {/* Filter */}
-                      <button
-                        type="button"
-                        aria-label="Filter"
-                        title="Add filter"
-                        onClick={openSimpleFieldPicker}
-                        className={`cursor-pointer rounded-md border p-2 ${
-                          simplePickerOpen
-                            ? "border-[var(--zb-grid-ink)] bg-[var(--zb-grid-sunk)]"
-                            : "border-[var(--zb-grid-rule)]"
-                        }`}
-                      >
-                        <Filter size={16} />
-                      </button>
-
-                      {/* Sort */}
-                      <button
-                        ref={sortButtonRef}
-                        type="button"
-                        aria-label="Sort"
-                        title="Sort"
-                        onClick={handleOpenEditor}
-                        className={`cursor-pointer rounded-md border p-2 transition-colors ${
-                          editorOpen
-                            ? "border-[var(--zb-grid-ink)] bg-[var(--zb-grid-sunk)] text-[var(--zb-grid-ink)]"
-                            : "border-[var(--zb-grid-rule)]"
-                        }`}
-                      >
-                        <ArrowDownUp size={16} />
-                      </button>
-
-                      {/* Manage columns */}
-                      <button
-                        ref={manageColumnsTriggerRef}
-                        type="button"
-                        aria-expanded={manageColumnsOpen}
-                        onClick={() => setManageColumnsOpen(true)}
-                        className={`cursor-pointer rounded-md border px-3 py-2 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[var(--zb-grid-ink)] focus-visible:ring-offset-2 ${
-                          manageColumnsOpen
-                            ? "border-[var(--zb-grid-ink)] bg-[var(--zb-grid-sunk)]"
-                            : "border-[var(--zb-grid-rule)]"
-                        }`}
-                      >
-                        Manage columns
-                      </button>
-
-                      {/* Manage columns drawer */}
-                      {manageColumnsOpen && (
-                        <div className="fixed inset-0 z-[100]">
-                          {/* Backdrop */}
-                          <button
-                            type="button"
-                            aria-label="Close manage columns panel"
-                            onClick={() => setManageColumnsOpen(false)}
-                            className="absolute inset-0 bg-black/30"
-                          />
-
-                          {/* Drawer */}
-                          <aside
-                            ref={manageColumnsDrawerRef}
-                            role="dialog"
-                            onKeyDown={(event) => {
-                              if (event.key === "Escape") {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                setManageColumnsOpen(false);
-                                return;
-                              }
-
-                              if (event.key !== "Tab") return;
-
-                              const focusableElements =
-                                event.currentTarget.querySelectorAll<HTMLElement>(
-                                  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-                                );
-
-                              const firstElement = focusableElements[0];
-                              const lastElement = focusableElements[focusableElements.length - 1];
-
-                              if (!firstElement || !lastElement) {
-                                event.preventDefault();
-                                return;
-                              }
-
-                              if (event.shiftKey && document.activeElement === firstElement) {
-                                event.preventDefault();
-                                lastElement.focus();
-                              } else if (
-                                !event.shiftKey &&
-                                document.activeElement === lastElement
-                              ) {
-                                event.preventDefault();
-                                firstElement.focus();
-                              }
-                            }}
-                            aria-modal="true"
-                            aria-labelledby="manage-columns-title"
-                            className="absolute inset-y-0 right-0 flex w-full max-w-sm flex-col border-l border-[var(--zb-grid-rule)] bg-paper shadow-2xl"
-                          >
-                            {/* Header */}
-                            <div className="flex items-center justify-between border-b border-[var(--zb-grid-rule)] px-5 py-4">
-                              <div>
-                                <h2
-                                  id="manage-columns-title"
-                                  className="text-sm font-semibold text-ink"
-                                >
-                                  Manage columns
-                                </h2>
-                                <p className="mt-1 text-xs text-[var(--zb-grid-muted)]">
-                                  Choose which columns appear in the grid.
-                                </p>
-                              </div>
-
-                              <button
-                                type="button"
-                                aria-label="Close"
-                                onClick={() => setManageColumnsOpen(false)}
-                                className="rounded-md p-2 text-[var(--zb-grid-muted)] outline-none transition-colors hover:bg-[var(--zb-grid-sunk)] hover:text-ink focus-visible:ring-2 focus-visible:ring-[var(--zb-grid-ink)] focus-visible:ring-offset-2"
-                              >
-                                <X size={18} />
-                              </button>
-                            </div>
-
-                            {/* Search columns */}
-                            <div className="border-b border-[var(--zb-grid-rule)] px-5 py-3">
-                              <div className="relative">
-                                <Search
-                                  size={16}
-                                  aria-hidden="true"
-                                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--zb-grid-muted)]"
-                                />
-                                <input
-                                  ref={manageColumnsSearchRef}
-                                  type="text"
-                                  value={columnSearch}
-                                  onChange={(event) => setColumnSearch(event.target.value)}
-                                  placeholder="Search columns..."
-                                  aria-label="Search columns"
-                                  className="h-9 w-full rounded-md border border-[var(--zb-grid-rule)] bg-paper pl-9 pr-3 text-xs text-ink outline-none placeholder:text-[var(--zb-grid-muted)] focus-visible:border-[var(--zb-grid-ink)] focus-visible:ring-2 focus-visible:ring-[var(--zb-grid-ink)]/20"
-                                />
-                              </div>
-                            </div>
-
-                            {/* Column lists */}
-                            <div className="flex-1 space-y-6 overflow-y-auto p-5">
-                              {(() => {
-                                const columns =
-                                  selectedView === "Patients"
-                                    ? CASELOAD_COLUMNS_DOC
-                                    : CASELOAD_COLUMNS_WIDE;
-
-                                const searchTerm = columnSearch.trim().toLowerCase();
-
-                                const visibleColumns = columns.filter(
-                                  (column) =>
-                                    !hiddenColumns.includes(column.key) &&
-                                    column.header.toLowerCase().includes(searchTerm),
-                                );
-
-                                const hidden = columns.filter(
-                                  (column) =>
-                                    hiddenColumns.includes(column.key) &&
-                                    column.header.toLowerCase().includes(searchTerm),
-                                );
-
-                                return (
-                                  <>
-                                    {/* Visible columns */}
-                                    <section>
-                                      <div className="mb-3 flex items-center justify-between">
-                                        <h3 className="text-xs font-semibold text-ink">
-                                          Visible columns
-                                        </h3>
-                                        <span className="text-xs text-[var(--zb-grid-muted)]">
-                                          {visibleColumns.length}
-                                        </span>
-                                      </div>
-
-                                      {visibleColumns.length > 0 ? (
-                                        <div className="flex flex-col gap-3">
-                                          {visibleColumns.map((column) => (
-                                            <label
-                                              key={column.key}
-                                              className="flex cursor-pointer items-center gap-3 text-xs text-ink"
-                                            >
-                                              <input
-                                                type="checkbox"
-                                                checked
-                                                onChange={() =>
-                                                  setHiddenColumns((current) => [
-                                                    ...current,
-                                                    column.key,
-                                                  ])
-                                                }
-                                                className="accent-[var(--zb-grid-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--zb-grid-ink)] focus-visible:ring-offset-2"
-                                              />
-                                              <span>{column.header}</span>
-                                            </label>
-                                          ))}
-                                        </div>
-                                      ) : (
-                                        <p className="text-xs text-[var(--zb-grid-muted)]">
-                                          {columnSearch.trim()
-                                            ? "No matching visible columns."
-                                            : "No visible columns."}
-                                        </p>
-                                      )}
-                                    </section>
-
-                                    <div className="border-t border-[var(--zb-grid-rule)]" />
-
-                                    {/* Hidden columns */}
-                                    <section>
-                                      <div className="mb-3 flex items-center justify-between">
-                                        <h3 className="text-xs font-semibold text-ink">
-                                          Hidden columns
-                                        </h3>
-                                        <span className="text-xs text-[var(--zb-grid-muted)]">
-                                          {hidden.length}
-                                        </span>
-                                      </div>
-
-                                      {hidden.length > 0 ? (
-                                        <div className="flex flex-col gap-3">
-                                          {hidden.map((column) => (
-                                            <label
-                                              key={column.key}
-                                              className="flex cursor-pointer items-center gap-3 text-xs text-ink"
-                                            >
-                                              <input
-                                                type="checkbox"
-                                                checked={false}
-                                                onChange={() =>
-                                                  setHiddenColumns((current) =>
-                                                    current.filter((key) => key !== column.key),
-                                                  )
-                                                }
-                                                className="accent-[var(--zb-grid-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--zb-grid-ink)] focus-visible:ring-offset-2"
-                                              />
-                                              <span>{column.header}</span>
-                                            </label>
-                                          ))}
-                                        </div>
-                                      ) : (
-                                        <p className="text-xs text-[var(--zb-grid-muted)]">
-                                          {columnSearch.trim()
-                                            ? "No matching hidden columns."
-                                            : "No hidden columns."}
-                                        </p>
-                                      )}
-                                    </section>
-                                  </>
-                                );
-                              })()}
-                            </div>
-
-                            {/* Footer */}
-                            <div className="flex items-center justify-between border-t border-[var(--zb-grid-rule)] px-5 py-4">
-                              <span className="text-xs text-[var(--zb-grid-muted)]">
-                                {(() => {
-                                  const columns =
-                                    selectedView === "Patients"
-                                      ? CASELOAD_COLUMNS_DOC
-                                      : CASELOAD_COLUMNS_WIDE;
-
-                                  return columns.filter((column) =>
-                                    hiddenColumns.includes(column.key),
-                                  ).length;
-                                })()}{" "}
-                                columns hidden
-                              </span>
-
-                              <button
-                                type="button"
-                                disabled={hiddenColumns.length === 0}
-                                onClick={() => setHiddenColumns([])}
-                                className="cursor-pointer rounded-md border border-[var(--zb-grid-rule)] px-3 py-2 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[var(--zb-grid-ink)] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
-                              >
-                                Restore all
-                              </button>
-                            </div>
-                          </aside>
-                        </div>
-                      )}
-                    </>
-                  )}
-
-                  {/* Search remains visible in both states */}
-                  {searchOpen ? (
-                    <div
-                      ref={searchContainerRef}
-                      className="group relative flex h-8 w-56 items-center"
-                    >
-                      <Search
-                        size={16}
-                        aria-hidden="true"
-                        className="pointer-events-none absolute left-2 text-[var(--zb-grid-muted)]"
-                      />
-                      <label htmlFor="data-grid-search-input" className="sr-only">
-                        Search records
-                      </label>
-                      <input
-                        ref={searchInputRef}
-                        id="data-grid-search-input"
-                        type="text"
-                        value={searchQuery}
-                        onChange={(event) => setSearchQuery(event.target.value)}
-                        placeholder="Search records..."
-                        className="h-8 w-full rounded-md border border-[var(--zb-grid-rule)] bg-paper pl-8 pr-16 text-xs text-ink outline-none focus-visible:border-[var(--zb-grid-ink)] focus-visible:ring-2 focus-visible:ring-[var(--zb-grid-ink)]/20"
-                      />
-                      {showSearchSettings && (
-                        <>
-                          <button
-                            ref={searchSettingsTriggerRef}
-                            type="button"
-                            aria-label="Search settings"
-                            aria-expanded={searchSettingsOpen}
-                            aria-controls="data-grid-search-settings"
-                            title="Search settings"
-                            onClick={() => setSearchSettingsOpen((open) => !open)}
-                            className="absolute right-9 inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-[var(--zb-grid-muted)] opacity-0 transition-opacity hover:bg-[var(--zb-grid-rule)] group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--zb-grid-ink)]"
-                          >
-                            <Ellipsis size={14} aria-hidden="true" />
-                          </button>
-
-                          {searchSettingsOpen && (
-                            <div
-                              id="data-grid-search-settings"
-                              className="absolute right-0 top-full z-30 mt-2 w-60 rounded-md border border-[var(--zb-grid-rule)] bg-paper p-3 shadow-lg"
-                            >
-                              <fieldset className="m-0 min-w-0 border-0 p-0">
-                                <legend className="mb-2 text-xs font-semibold text-ink">
-                                  Search in
-                                </legend>
-
-                                <div className="flex flex-col gap-2">
-                                  {selectableSearchFields.map((field) => {
-                                    const eligibleSelectedCount = searchScope!.selected.filter(
-                                      (key) =>
-                                        searchScope!.fields.some(
-                                          (candidate) =>
-                                            candidate.key === key && !candidate.disabled,
-                                        ),
-                                    ).length;
-
-                                    const preventsEmptySelection =
-                                      searchScope!.zeroSelectedBehavior === "block" &&
-                                      searchScope!.selected.includes(field.key) &&
-                                      eligibleSelectedCount <= 1;
-
-                                    return (
-                                      <label
-                                        key={field.key}
-                                        className="flex min-h-7 items-center gap-2 text-xs text-ink"
-                                      >
-                                        <input
-                                          type="checkbox"
-                                          checked={searchScope!.selected.includes(field.key)}
-                                          disabled={field.disabled || preventsEmptySelection}
-                                          onChange={(event) =>
-                                            handleSearchScopeToggle(field.key, event.target.checked)
-                                          }
-                                          className="h-3.5 w-3.5 accent-[var(--zb-grid-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--zb-grid-ink)]"
-                                        />
-                                        <span
-                                          className={
-                                            field.disabled ? "text-[var(--zb-grid-muted)]" : ""
-                                          }
-                                        >
-                                          {field.label}
-                                          {field.disabled ? " (unavailable)" : ""}
-                                        </span>
-                                      </label>
-                                    );
-                                  })}
-                                </div>
-                              </fieldset>
-                            </div>
-                          )}
-                        </>
-                      )}
-                      {searchQuery.length > 0 && (
-                        <button
-                          type="button"
-                          aria-label="Clear Search"
-                          title="Clear Search"
-                          onClick={() => {
-                            setSearchQuery("");
-                            searchInputRef.current?.focus();
-                          }}
-                          className="absolute right-2 inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-[var(--zb-grid-muted)] hover:bg-[var(--zb-grid-rule)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--zb-grid-ink)]"
-                        >
-                          ×
-                        </button>
-                      )}
-
-                      {searchPending ? (
-                        <span role="status" className="sr-only">
-                          Searching records
-                        </span>
-                      ) : searchResultCount !== null ? (
-                        <span role="status" className="sr-only">
-                          {searchResultCount} matching clients found
-                        </span>
-                      ) : null}
-                      <span role="status" aria-live="polite" className="sr-only">
-                        {searchScopeAnnouncement}
-                      </span>
-                    </div>
-                  ) : (
-                    <button
-                      ref={searchTriggerRef}
-                      type="button"
-                      aria-label="Search"
-                      title="Search"
-                      onClick={() => setSearchOpen(true)}
-                      className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-[var(--zb-grid-rule)]"
-                    >
-                      <Search size={16} aria-hidden="true" />
-                    </button>
-                  )}
-
-                  {/* Separator after Search in both states */}
-                  <span aria-hidden="true" className="h-6 border-l border-[var(--zb-grid-rule)]" />
-
-                  {toolbarExpanded && (
-                    <>
-                      {/* Full screen */}
-                      <button
-                        type="button"
-                        aria-label={isFullScreen ? "Exit full screen" : "Full screen"}
-                        title={isFullScreen ? "Exit full screen" : "Full screen"}
-                        aria-pressed={isFullScreen}
-                        onClick={() => setIsFullScreen((current) => !current)}
-                        className="cursor-pointer rounded-md border border-[var(--zb-grid-rule)] p-2"
-                      >
-                        {isFullScreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-                      </button>
-                    </>
-                  )}
-
-                  {/* View settings remains visible in both states */}
-                  <button
-                    type="button"
-                    aria-label="Toggle display density"
-                    title={`Density: ${viewConfig.density}`}
-                    onClick={() =>
-                      setViewConfig((current) => ({
-                        ...current,
-                        density:
-                          current.density === savedBaseline.density
-                            ? current.density === "Compact"
-                              ? "Comfortable"
-                              : "Compact"
-                            : savedBaseline.density,
-                      }))
-                    }
-                    className={`cursor-pointer rounded-md border p-2 ${
-                      viewConfig.density !== savedBaseline.density
-                        ? "border-[var(--zb-grid-ink)] bg-[var(--zb-grid-sunk)]"
-                        : "border-[var(--zb-grid-rule)]"
-                    }`}
-                  >
-                    <SlidersHorizontal size={15} />
-                  </button>
-
-                  {/* Show criteria remains visible in both states */}
-                  <button
-                    type="button"
-                    aria-label={criteriaVisible ? "Hide criteria" : "Show criteria"}
-                    title={criteriaVisible ? "Hide criteria" : "Show criteria"}
-                    onClick={criteriaVisible ? handleHideCriteria : handleShowCriteria}
-                    className="inline-flex cursor-pointer items-center justify-center rounded-md border border-[var(--zb-grid-rule)] p-2"
-                  >
-                    {criteriaVisible ? (
-                      <ChevronDown size={15} aria-hidden="true" />
-                    ) : (
-                      <ChevronUp size={15} aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
-              </div>
-            </div>
+            viewAnnouncement ? (
+              <span className="sr-only" role="status" aria-live="polite">
+                {viewAnnouncement}
+              </span>
+            ) : undefined
           }
 
           filterPanel={
@@ -2961,111 +2389,102 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
             ) : null
           }
           criteria={
-            criteriaVisible ? (
-              <div
-                className={
-                  isFullScreen
-                    ? "flex flex-wrap items-center gap-2 text-xs"
-                    : "flex w-full flex-nowrap items-center gap-2 overflow-x-auto text-xs [&>*]:shrink-0"
+            <div className="flex w-full flex-nowrap items-center gap-2 overflow-x-auto text-xs [&>*]:shrink-0">
+              {group ? (
+                <button
+                  type="button"
+                  title={`Grouped by ${getGroupFieldLabel(group.key)}, ${getGroupDirectionLabel(group.direction)}. Activate to edit grouping.`}
+                  aria-label={`Grouped by ${getGroupFieldLabel(group.key)}, ${getGroupDirectionLabel(group.direction)}. Activate to edit grouping.`}
+                  onClick={handleOpenGroupEditor}
+                  className="cursor-pointer rounded-md bg-[var(--zb-grid-sunk)] px-3 py-2 hover:opacity-80"
+                >
+                  Group by: {getGroupFieldLabel(group.key)}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() =>
+                  setViewConfig((current) => ({
+                    ...current,
+                    columns:
+                      current.columns === savedBaseline.columns
+                        ? current.columns === "Wide"
+                          ? "Compact"
+                          : "Wide"
+                        : savedBaseline.columns,
+                  }))
                 }
+                className={`cursor-pointer rounded-md border px-3 py-2 ${
+                  viewConfig.columns !== savedBaseline.columns
+                    ? "border-[var(--zb-grid-ink)] bg-[var(--zb-grid-sunk)] text-[var(--zb-grid-ink)]"
+                    : "border-[var(--zb-grid-rule)] bg-[var(--zb-grid-sunk)]"
+                }`}
               >
-                {group ? (
+                Columns: {viewConfig.columns}
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenEditor}
+                aria-label={`Edit Sort criteria. ${committedSort.length} ${
+                  committedSort.length === 1 ? "field" : "fields"
+                } currently applied.`}
+                className={`cursor-pointer rounded-md px-3 py-2 transition-colors ${
+                  editorOpen
+                    ? "border border-[var(--zb-grid-accent)] bg-[var(--zb-grid-sunk)] font-semibold"
+                    : "bg-[var(--zb-grid-sunk)] hover:opacity-80"
+                }`}
+              >
+                Sort: {committedSort.length} {committedSort.length === 1 ? "field" : "fields"}
+              </button>
+              {committedAdvancedConditions.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={openAdvancedEditor}
+                  className="cursor-pointer rounded-md bg-[var(--zb-grid-sunk)] px-3 py-2 hover:opacity-80"
+                >
+                  Advanced filter: {committedAdvancedConditions.length} rules
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={openSimpleFieldPicker}
+                className="cursor-pointer rounded-md border border-[var(--zb-grid-rule)] bg-[var(--zb-grid-sunk)] px-3 py-2 font-semibold hover:opacity-80"
+              >
+                Add Filter
+              </button>
+              <span className="rounded-md bg-[var(--zb-grid-sunk)] px-3 py-2">
+                Status: Archived
+              </span>
+              {committedSimpleConditions
+                .filter(
+                  (condition) => condition.field === "status" && (condition.value?.length ?? 0) > 0,
+                )
+                .map((condition) => (
                   <button
+                    key={condition.id}
                     type="button"
-                    title={`Grouped by ${getGroupFieldLabel(group.key)}, ${getGroupDirectionLabel(group.direction)}. Activate to edit grouping.`}
-                    aria-label={`Grouped by ${getGroupFieldLabel(group.key)}, ${getGroupDirectionLabel(group.direction)}. Activate to edit grouping.`}
-                    onClick={handleOpenGroupEditor}
-                    className="cursor-pointer rounded-md bg-[var(--zb-grid-sunk)] px-3 py-2 hover:opacity-80"
+                    aria-label={`Edit Status filter: ${condition.value?.join(", ")}`}
+                    onClick={() => openSimpleFilterEditor(condition.id)}
+                    className={`cursor-pointer rounded-full border px-3 py-1 text-xs transition-colors ${
+                      simplePickerOpen &&
+                      (activeSimpleConditionId === condition.id ||
+                        simpleFilterPendingClear?.id === condition.id)
+                        ? "border-[var(--zb-grid-ink)] bg-[var(--zb-grid-sunk)] font-semibold"
+                        : "border-[var(--zb-grid-ink)] hover:bg-[var(--zb-grid-sunk)]"
+                    }`}
                   >
-                    Group by: {getGroupFieldLabel(group.key)}
+                    Status: {condition.value?.join(", ")}
                   </button>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() =>
-                    setViewConfig((current) => ({
-                      ...current,
-                      columns:
-                        current.columns === savedBaseline.columns
-                          ? current.columns === "Wide"
-                            ? "Compact"
-                            : "Wide"
-                          : savedBaseline.columns,
-                    }))
-                  }
-                  className={`cursor-pointer rounded-md border px-3 py-2 ${
-                    viewConfig.columns !== savedBaseline.columns
-                      ? "border-[var(--zb-grid-ink)] bg-[var(--zb-grid-sunk)] text-[var(--zb-grid-ink)]"
-                      : "border-[var(--zb-grid-rule)] bg-[var(--zb-grid-sunk)]"
-                  }`}
-                >
-                  Columns: {viewConfig.columns}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleOpenEditor}
-                  aria-label={`Edit Sort criteria. ${committedSort.length} ${
-                    committedSort.length === 1 ? "field" : "fields"
-                  } currently applied.`}
-                  className={`cursor-pointer rounded-md px-3 py-2 transition-colors ${
-                    editorOpen
-                      ? "border border-[var(--zb-grid-accent)] bg-[var(--zb-grid-sunk)] font-semibold"
-                      : "bg-[var(--zb-grid-sunk)] hover:opacity-80"
-                  }`}
-                >
-                  Sort: {committedSort.length} {committedSort.length === 1 ? "field" : "fields"}
-                </button>
-                {committedAdvancedConditions.length > 0 ? (
-                  <button
-                    type="button"
-                    onClick={openAdvancedEditor}
-                    className="cursor-pointer rounded-md bg-[var(--zb-grid-sunk)] px-3 py-2 hover:opacity-80"
-                  >
-                    Advanced filter: {committedAdvancedConditions.length} rules
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={openSimpleFieldPicker}
-                  className="cursor-pointer rounded-md border border-[var(--zb-grid-rule)] bg-[var(--zb-grid-sunk)] px-3 py-2 font-semibold hover:opacity-80"
-                >
-                  Add Filter
-                </button>
+                ))}
+              {committedRiskScreenValue && (
                 <span className="rounded-md bg-[var(--zb-grid-sunk)] px-3 py-2">
-                  Status: Archived
+                  Risk Screen: {committedRiskScreenValue}
                 </span>
-                {committedSimpleConditions
-                  .filter(
-                    (condition) =>
-                      condition.field === "status" && (condition.value?.length ?? 0) > 0,
-                  )
-                  .map((condition) => (
-                    <button
-                      key={condition.id}
-                      type="button"
-                      aria-label={`Edit Status filter: ${condition.value?.join(", ")}`}
-                      onClick={() => openSimpleFilterEditor(condition.id)}
-                      className={`cursor-pointer rounded-full border px-3 py-1 text-xs transition-colors ${
-                        simplePickerOpen &&
-                        (activeSimpleConditionId === condition.id ||
-                          simpleFilterPendingClear?.id === condition.id)
-                          ? "border-[var(--zb-grid-ink)] bg-[var(--zb-grid-sunk)] font-semibold"
-                          : "border-[var(--zb-grid-ink)] hover:bg-[var(--zb-grid-sunk)]"
-                      }`}
-                    >
-                      Status: {condition.value?.join(", ")}
-                    </button>
-                  ))}
-                {committedRiskScreenValue && (
-                  <span className="rounded-md bg-[var(--zb-grid-sunk)] px-3 py-2">
-                    Risk Screen: {committedRiskScreenValue}
-                  </span>
-                )}
-              </div>
-            ) : null
+              )}
+            </div>
           }
 
-          maxHeight={isFullScreen ? "calc(100dvh - 16rem)" : "20rem"}
+          maxHeight="20rem"
           identify={identify}
           sort={sort}
           group={group}
@@ -3073,11 +2492,6 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
           onFilterColumn={handleOpenRiskScreenFilter}
           columnPinning={columnPinning}
           onColumnPinningChange={setColumnPinning}
-          onHideColumn={(columnKey) => {
-            setHiddenColumns((current) =>
-              current.includes(columnKey) ? current : [...current, columnKey],
-            );
-          }}
           sortRanks={sortRules}
           onClearSort={(columnKey) => {
             const nextCommittedSort = committedSort.filter((label) => {
@@ -3131,6 +2545,53 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
           {...rest}
         />
 
+        {savedViewNotification ? (
+          <div className="fixed bottom-6 right-6 z-[60] flex w-max max-w-[calc(100vw-3rem)] items-center gap-3 rounded-lg border border-[var(--zb-grid-rule)] bg-paper px-4 py-3 text-sm text-ink shadow-xl">
+            <span
+              aria-hidden="true"
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--zb-grid-accent)] text-xs font-semibold text-white"
+            >
+              ✓
+            </span>
+
+            <span
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              className="min-w-0 break-words"
+            >
+              {savedViewNotification.message}
+            </span>
+
+            <div className="flex shrink-0 items-center gap-3">
+              {savedViewNotification.undo ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    viewButtonRefs.current[selectedView]?.focus();
+                    handleUndoSavedView();
+                  }}
+                  className="cursor-pointer rounded-sm font-semibold text-[var(--zb-grid-accent)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--zb-grid-ink)]"
+                >
+                  Undo
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                aria-label="Close saved view notification"
+                onClick={() => {
+                  viewButtonRefs.current[selectedView]?.focus();
+                  setSavedViewNotification(null);
+                }}
+                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-lg leading-none text-[var(--zb-grid-muted)] hover:bg-[var(--zb-grid-sunk)] hover:text-[var(--zb-grid-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--zb-grid-ink)]"
+              >
+                <span aria-hidden="true">×</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
           {groupAnnouncement}
         </div>
@@ -3139,6 +2600,123 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
           {sortAnnouncement}
         </div>
       </div>
+
+      <dialog
+        ref={saveViewDialogRef}
+        aria-labelledby={saveViewDialogTitleId}
+        aria-describedby={saveViewDialogDescriptionId}
+        onCancel={(event) => {
+          event.preventDefault();
+          handleCloseSaveViewDialog();
+        }}
+        className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-md rounded-xl border border-rule bg-paper p-5 text-ink shadow-xl backdrop:bg-black/40"
+      >
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+
+            if (saveViewDialog === "new") {
+              handleCreateSavedView();
+            } else if (saveViewDialog === "another") {
+              handleSaveToAnotherView();
+            }
+          }}
+        >
+          <h2 id={saveViewDialogTitleId} className="text-base font-semibold">
+            {saveViewDialog === "new" ? "Save as new view" : "Save to another view"}
+          </h2>
+
+          <p id={saveViewDialogDescriptionId} className="mt-2 text-sm text-[var(--zb-grid-muted)]">
+            {saveViewDialog === "new"
+              ? "Create a new saved view using your current view settings."
+              : "Replace another view’s saved settings with your current view settings."}
+          </p>
+
+          <div className="mt-5">
+            {saveViewDialog === "new" ? (
+              <>
+                <label htmlFor={saveViewFieldId} className="mb-2 block text-sm font-medium">
+                  View name
+                </label>
+
+                <input
+                  id={saveViewFieldId}
+                  data-save-view-initial-focus
+                  type="text"
+                  value={newViewName}
+                  maxLength={80}
+                  placeholder="Enter a view name"
+                  aria-invalid={Boolean(saveViewError)}
+                  aria-describedby={saveViewError ? saveViewErrorId : undefined}
+                  onChange={(event) => {
+                    setNewViewName(event.target.value);
+                    setSaveViewError("");
+                  }}
+                  className="w-full rounded-md border border-[var(--zb-grid-rule)] bg-paper px-3 py-2 text-sm text-ink"
+                />
+              </>
+            ) : (
+              <>
+                <label htmlFor={saveViewFieldId} className="mb-2 block text-sm font-medium">
+                  Destination view
+                </label>
+
+                <select
+                  id={saveViewFieldId}
+                  data-save-view-initial-focus
+                  value={destinationView}
+                  aria-invalid={Boolean(saveViewError)}
+                  aria-describedby={saveViewError ? saveViewErrorId : undefined}
+                  onChange={(event) => {
+                    setDestinationView(event.target.value);
+                    setSaveViewError("");
+                  }}
+                  className="w-full rounded-md border border-[var(--zb-grid-rule)] bg-paper px-3 py-2 text-sm text-ink"
+                >
+                  <option value="">Select a view</option>
+
+                  {eligibleDestinationViews.map((view) => (
+                    <option key={view} value={view}>
+                      {view}
+                    </option>
+                  ))}
+                </select>
+
+                {destinationView ? (
+                  <p className="mt-3 text-sm text-[var(--zb-grid-muted)]">
+                    The saved settings for {destinationView} will be replaced. Your current view
+                    will remain selected.
+                  </p>
+                ) : null}
+              </>
+            )}
+
+            {saveViewError ? (
+              <p id={saveViewErrorId} role="alert" className="mt-2 text-sm font-medium text-ink">
+                {saveViewError}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="mt-5 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleCloseSaveViewDialog}
+              className="cursor-pointer rounded-md border border-[var(--zb-grid-rule)] px-3 py-2 text-sm"
+            >
+              Cancel
+            </button>
+
+            <button
+              type="submit"
+              disabled={saveViewDialog === "another" && !destinationView}
+              className="cursor-pointer rounded-md border border-[var(--zb-grid-accent-line)] bg-[var(--zb-grid-accent-bg)] px-3 py-2 text-sm font-semibold text-[var(--zb-grid-accent)] hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {saveViewDialog === "new" ? "Create view" : "Save view"}
+            </button>
+          </div>
+        </form>
+      </dialog>
 
       {pendingExit && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
