@@ -14,7 +14,7 @@
  */
 
 import * as React from "react";
-import { Check, Trash2 } from "lucide-react";
+import { Check, Trash2, TriangleAlert, X } from "lucide-react";
 import {
   DataGrid,
   sortGridRows,
@@ -190,12 +190,12 @@ const rowKey = (row: CaseloadRow) => row.mrn;
 const identify = (row: CaseloadRow) => ({ primary: row.name, secondary: `MRN ${row.mrn}` });
 
 type GridProps = DataGridProps<CaseloadRow>;
-export type SearchableFieldKey =
-  "name" | "mrn" | "program" | "cssrs" | "risk" | "due" | "clinician";
+export type SearchableFieldKey = "client" | "provider";
 
 type SearchScopeField = {
   key: SearchableFieldKey;
   label: string;
+  shortLabel?: string;
   disabled?: boolean;
 };
 
@@ -205,29 +205,18 @@ export type SearchScopeConfig = {
   zeroSelectedBehavior: "allow" | "block" | "default";
   rerunOnSelectionChange?: boolean;
   defaultSelected?: readonly SearchableFieldKey[];
+  description?: string;
   onSelectionChange: (selected: readonly SearchableFieldKey[]) => void;
   onSearch?: (query: string, selected: readonly SearchableFieldKey[]) => void | Promise<void>;
 };
 
-const SEARCHABLE_FIELD_VALUES: Record<SearchableFieldKey, (row: CaseloadRow) => string> = {
-  name: (row) => row.name,
-  mrn: (row) => row.mrn,
-  program: (row) => row.program,
-  cssrs: (row) => (typeof row.cssrs === "string" ? row.cssrs : ""),
-  risk: (row) => String(row.risk),
-  due: (row) => row.due,
-  clinician: (row) => row.clinician,
-};
+const SEARCHABLE_FIELD_VALUES: Record<SearchableFieldKey, (row: CaseloadRow) => readonly string[]> =
+  {
+    client: (row) => [row.name, row.mrn],
+    provider: (row) => [row.clinician],
+  };
 
-const DEFAULT_SEARCH_SCOPE: readonly SearchableFieldKey[] = [
-  "name",
-  "mrn",
-  "program",
-  "cssrs",
-  "risk",
-  "due",
-  "clinician",
-];
+const DEFAULT_SEARCH_SCOPE: readonly SearchableFieldKey[] = ["client", "provider"];
 
 /** The props every example shares; each overrides only what it is about. */
 const BASE = {
@@ -466,6 +455,50 @@ type SavedViewConfig = {
   density: "Comfortable" | "Regular" | "Compact";
 };
 
+function getSavedViewSummary(view: SavedViewName, config: SavedViewConfig) {
+  const sortLabels = config.sort.map((entry) =>
+    entry
+      .replace(" · High to Low", " ↓")
+      .replace(" · Low to High", " ↑")
+      .replace(" · A to Z", " ↑")
+      .replace(" · Z to A", " ↓")
+      .replace(" · Soonest first", " ↑")
+      .replace(" · Latest first", " ↓"),
+  );
+
+  const primarySort = sortLabels[0];
+
+  const sortSummary =
+    primarySort === undefined
+      ? "Not sorted"
+      : sortLabels.length === 1
+        ? primarySort
+        : `${primarySort} +${sortLabels.length - 1}`;
+
+  const isStandardView = DEFAULT_SAVED_VIEW_NAMES.some((name) => name === view);
+
+  return {
+    description:
+      view === "Overview"
+        ? "Protected view"
+        : isStandardView
+          ? "Standard view"
+          : "Custom view · only you",
+    filters: config.filter || "No filters",
+    sort: sortSummary,
+    group: config.groupBy === "None" || !config.groupBy ? "Not grouped" : config.groupBy,
+    columns: config.columns,
+    density: config.density,
+  };
+}
+
+const CUSTOM_VIEW_NAME_LIMIT = 40;
+
+type CustomViewManagementDialog = {
+  action: "rename" | "delete";
+  view: SavedViewName;
+};
+
 type SavedViewNotification = {
   message: string;
   undo?:
@@ -480,6 +513,10 @@ type SavedViewNotification = {
         previousView: SavedViewName;
         previousConfig: SavedViewConfig;
       };
+};
+
+type SavedViewNotificationEntry = SavedViewNotification & {
+  id: number;
 };
 
 const SAVED_VIEW_CONFIGS: Record<DefaultSavedViewName, SavedViewConfig> = {
@@ -506,6 +543,22 @@ const SAVED_VIEW_CONFIGS: Record<DefaultSavedViewName, SavedViewConfig> = {
   },
 };
 
+const INITIAL_CUSTOM_VIEW_NAMES = ["High-risk this week", "My outreach"] as const;
+
+const INITIAL_CUSTOM_VIEW_CONFIGS: Record<
+  (typeof INITIAL_CUSTOM_VIEW_NAMES)[number],
+  SavedViewConfig
+> = {
+  "High-risk this week": {
+    ...SAVED_VIEW_CONFIGS.Overview,
+    sort: ["PHQ-9 · High to Low"],
+  },
+  "My outreach": {
+    ...SAVED_VIEW_CONFIGS.Appointments,
+    sort: ["Next Contact · Soonest first"],
+  },
+};
+
 type DataGridPlaygroundProps = Partial<GridProps> & {
   searchScope?: SearchScopeConfig;
 };
@@ -527,17 +580,44 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
   const [selectedView, setSelectedView] = React.useState<SavedViewName>("Overview");
   const [savedViewConfigs, setSavedViewConfigs] = React.useState<
     Record<SavedViewName, SavedViewConfig>
-  >(() => ({ ...SAVED_VIEW_CONFIGS }));
+  >(() => ({
+    ...SAVED_VIEW_CONFIGS,
+    ...INITIAL_CUSTOM_VIEW_CONFIGS,
+  }));
 
-  const [customViewNames, setCustomViewNames] = React.useState<readonly SavedViewName[]>([]);
+  const [customViewNames, setCustomViewNames] = React.useState<readonly SavedViewName[]>(() => [
+    ...INITIAL_CUSTOM_VIEW_NAMES,
+  ]);
   const [saveViewDialog, setSaveViewDialog] = React.useState<"new" | "another" | null>(null);
 
   const [newViewName, setNewViewName] = React.useState("");
   const [destinationView, setDestinationView] = React.useState<SavedViewName>("");
 
   const [saveViewError, setSaveViewError] = React.useState("");
-  const [savedViewNotification, setSavedViewNotification] =
-    React.useState<SavedViewNotification | null>(null);
+  const [savedViewNotifications, setSavedViewNotifications] = React.useState<
+    SavedViewNotificationEntry[]
+  >([]);
+
+  const savedViewNotificationIdRef = React.useRef(0);
+
+  const setSavedViewNotification = (notification: SavedViewNotification) => {
+    const id = ++savedViewNotificationIdRef.current;
+
+    setSavedViewNotifications((current) => [
+      ...current.map((entry) => ({
+        ...entry,
+        undo: undefined,
+      })),
+      {
+        ...notification,
+        id,
+      },
+    ]);
+  };
+
+  const dismissSavedViewNotification = (id: number) => {
+    setSavedViewNotifications((current) => current.filter((entry) => entry.id !== id));
+  };
 
   const saveViewDialogRef = React.useRef<HTMLDialogElement>(null);
   const saveViewDialogTriggerRef = React.useRef<HTMLElement | null>(null);
@@ -545,6 +625,21 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
   const saveViewDialogDescriptionId = React.useId();
   const saveViewFieldId = React.useId();
   const saveViewErrorId = React.useId();
+
+  const [customViewDialog, setCustomViewDialog] = React.useState<CustomViewManagementDialog | null>(
+    null,
+  );
+
+  const [renameViewName, setRenameViewName] = React.useState("");
+  const [customViewError, setCustomViewError] = React.useState("");
+
+  const customViewDialogRef = React.useRef<HTMLDialogElement>(null);
+  const customViewDialogTriggerRef = React.useRef<HTMLElement | null>(null);
+
+  const customViewDialogTitleId = React.useId();
+  const customViewDialogDescriptionId = React.useId();
+  const renameViewFieldId = React.useId();
+  const customViewErrorId = React.useId();
 
   const allSavedViewNames = [...DEFAULT_SAVED_VIEW_NAMES, ...customViewNames];
 
@@ -1036,6 +1131,36 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
   }, [saveViewDialog, selectedView]);
 
   React.useEffect(() => {
+    const dialog = customViewDialogRef.current;
+
+    if (!dialog) return;
+
+    if (customViewDialog) {
+      if (!dialog.open) {
+        dialog.showModal();
+      }
+
+      if (customViewDialog.action === "rename") {
+        dialog.focus({ preventScroll: true });
+      } else {
+        dialog.querySelector<HTMLElement>("[data-custom-view-initial-focus]")?.focus();
+      }
+    } else if (dialog.open) {
+      dialog.close();
+
+      const trigger = customViewDialogTriggerRef.current;
+
+      if (trigger?.isConnected) {
+        trigger.focus();
+      } else {
+        viewButtonRefs.current[selectedView]?.focus();
+      }
+
+      customViewDialogTriggerRef.current = null;
+    }
+  }, [customViewDialog, selectedView]);
+
+  React.useEffect(() => {
     if (riskScreenEditorOpen) {
       riskScreenValueRef.current?.focus();
     }
@@ -1061,8 +1186,8 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
 
   // Adapt the Playground's typed search configuration to the generic DataGrid API.
   const gridSearch: NonNullable<GridProps["search"]> = {
-    label: "Search records",
-    placeholder: "Search records...",
+    label: "Search clients",
+    placeholder: "Search clients",
     debounceMs: 300,
 
     scope: searchScope
@@ -1072,6 +1197,7 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
           zeroSelectedBehavior: searchScope.zeroSelectedBehavior,
           defaultSelected: searchScope.defaultSelected,
           rerunOnSelectionChange: searchScope.rerunOnSelectionChange,
+          description: searchScope.description,
 
           onSelectionChange: (selected) => {
             const selectedKeys = DEFAULT_SEARCH_SCOPE.filter((key) => selected.includes(key));
@@ -1101,7 +1227,9 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
 
       const matches = CASELOAD_FULL.filter((row) =>
         permittedFields.some((key) =>
-          SEARCHABLE_FIELD_VALUES[key](row).toLocaleLowerCase().includes(normalizedQuery),
+          SEARCHABLE_FIELD_VALUES[key](row).some((value) =>
+            value.toLocaleLowerCase().includes(normalizedQuery),
+          ),
         ),
       );
 
@@ -1286,6 +1414,200 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
     setPendingExit(null);
   };
 
+  const handleOpenRenameView = (view: SavedViewName) => {
+    if (!customViewNames.includes(view)) return;
+
+    customViewDialogTriggerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    setRenameViewName(view);
+    setCustomViewError("");
+    setCustomViewDialog({ action: "rename", view });
+  };
+
+  const handleOpenDeleteView = (view: SavedViewName) => {
+    if (!customViewNames.includes(view)) return;
+
+    customViewDialogTriggerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    setCustomViewError("");
+    setCustomViewDialog({ action: "delete", view });
+  };
+
+  const handleCloseCustomViewDialog = () => {
+    setCustomViewDialog(null);
+    setCustomViewError("");
+  };
+
+  const handleRenameSavedView = () => {
+    if (customViewDialog?.action !== "rename") return;
+
+    const previousName = customViewDialog.view;
+    const name = renameViewName.trim();
+
+    if (!customViewNames.includes(previousName)) return;
+
+    if (!name) {
+      setCustomViewError("Enter a view name.");
+      return;
+    }
+
+    if (name.length > CUSTOM_VIEW_NAME_LIMIT) {
+      setCustomViewError("View names cannot exceed 40 characters.");
+      return;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(Object.prototype, name)) {
+      setCustomViewError("This view name is reserved. Choose another name.");
+      return;
+    }
+
+    if (
+      allSavedViewNames.some(
+        (view) => view !== previousName && view.toLowerCase() === name.toLowerCase(),
+      )
+    ) {
+      setCustomViewError("A view with this name already exists.");
+      return;
+    }
+
+    if (name === previousName) {
+      handleCloseCustomViewDialog();
+      return;
+    }
+
+    const config = savedViewConfigs[previousName];
+
+    if (!config) return;
+
+    setSavedViewConfigs((current) => {
+      const next = { ...current };
+
+      delete next[previousName];
+
+      next[name] = config;
+
+      return next;
+    });
+
+    setCustomViewNames((current) => current.map((view) => (view === previousName ? name : view)));
+
+    setPendingView((current) => (current === previousName ? name : current));
+
+    setDestinationView((current) => (current === previousName ? name : current));
+
+    if (selectedView === previousName) {
+      setSelectedView(name);
+      customViewDialogTriggerRef.current = null;
+      focusSelectedViewRef.current = true;
+    }
+
+    handleCloseCustomViewDialog();
+
+    setSavedViewNotification({
+      message: `${previousName} renamed to ${name}.`,
+    });
+  };
+
+  const handleDuplicateSavedView = (view: SavedViewName) => {
+    if (!customViewNames.includes(view)) return;
+
+    const sourceConfig = savedViewConfigs[view];
+
+    if (!sourceConfig) return;
+
+    if (viewModified || draftModified || simpleDraftModified) {
+      setSavedViewNotification({
+        message: "Save or discard your current changes before duplicating a view.",
+      });
+      return;
+    }
+
+    const existingNames = new Set(allSavedViewNames.map((name) => name.toLowerCase()));
+
+    const createCopyName = (suffix: string) =>
+      `${view.slice(0, CUSTOM_VIEW_NAME_LIMIT - suffix.length).trimEnd()}${suffix}`;
+
+    let name = createCopyName(" (Copy)");
+    let copyNumber = 2;
+
+    while (existingNames.has(name.toLowerCase())) {
+      name = createCopyName(` (Copy ${copyNumber})`);
+      copyNumber += 1;
+    }
+
+    const nextConfig: SavedViewConfig = {
+      ...sourceConfig,
+      sort: [...sourceConfig.sort],
+    };
+
+    setSavedViewConfigs((current) => ({
+      ...current,
+      [name]: nextConfig,
+    }));
+
+    setCustomViewNames((current) => [...current, name]);
+
+    setSelectedView(name);
+    setViewConfig(nextConfig);
+    setCommittedSort([...nextConfig.sort]);
+    setDraftSort([...nextConfig.sort]);
+    setSort(getPrimarySort(nextConfig.sort));
+
+    setEditorOpen(false);
+    setCriteriaVisible(true);
+    setPendingView(null);
+
+    setViewAnnouncement(`${name} view selected. Saved settings loaded.`);
+
+    setSavedViewNotification({
+      message: `${name} created and now showing.`,
+    });
+
+    focusSelectedViewRef.current = true;
+  };
+
+  const handleDeleteSavedView = () => {
+    if (customViewDialog?.action !== "delete") return;
+
+    const view = customViewDialog.view;
+
+    if (!customViewNames.includes(view)) return;
+
+    const deletingSelectedView = selectedView === view;
+
+    if (deletingSelectedView && (viewModified || draftModified || simpleDraftModified)) {
+      setCustomViewError("Save or discard your current changes before deleting this view.");
+      return;
+    }
+
+    if (deletingSelectedView) {
+      applyViewSelection("Overview");
+      customViewDialogTriggerRef.current = null;
+    }
+
+    setSavedViewConfigs((current) => {
+      const next = { ...current };
+
+      delete next[view];
+
+      return next;
+    });
+
+    setCustomViewNames((current) => current.filter((name) => name !== view));
+
+    setPendingView((current) => (current === view ? null : current));
+
+    setDestinationView((current) => (current === view ? "" : current));
+
+    handleCloseCustomViewDialog();
+
+    setSavedViewNotification({
+      message: deletingSelectedView ? `${view} deleted. Showing Overview.` : `${view} deleted.`,
+    });
+  };
+
   const handleOpenSaveAsNew = () => {
     saveViewDialogTriggerRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1427,8 +1749,8 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
     });
   };
 
-  const handleUndoSavedView = () => {
-    const undo = savedViewNotification?.undo;
+  const handleUndoSavedView = (notification: SavedViewNotificationEntry) => {
+    const undo = notification.undo;
 
     if (!undo) return;
 
@@ -1436,10 +1758,16 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
       if (!customViewNames.includes(undo.view)) return;
 
       if (selectedView === undo.view && (viewModified || draftModified)) {
-        setSavedViewNotification({
-          ...savedViewNotification,
-          message: "Revert your current changes before undoing view creation.",
-        });
+        setSavedViewNotifications((current) =>
+          current.map((entry) =>
+            entry.id === notification.id
+              ? {
+                  ...entry,
+                  message: "Revert your current changes before undoing view creation.",
+                }
+              : entry,
+          ),
+        );
         return;
       }
 
@@ -1594,13 +1922,24 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
               key: view,
               label: view,
               dirty: selectedView === view && viewModified,
+              summary: savedViewConfigs[view]
+                ? getSavedViewSummary(view, savedViewConfigs[view])
+                : undefined,
             })),
             moreItems: overflowSavedViewNames.map((view) => ({
               key: view,
               label: view,
               dirty: selectedView === view && viewModified,
+              summary: savedViewConfigs[view]
+                ? getSavedViewSummary(view, savedViewConfigs[view])
+                : undefined,
             })),
             moreStatus: "ready",
+            customViewActions: {
+              onRename: handleOpenRenameView,
+              onDuplicate: handleDuplicateSavedView,
+              onDelete: handleOpenDeleteView,
+            },
             saveChanges: {
               modified: viewModified,
               saveDisabled: isProtectedView,
@@ -1967,7 +2306,7 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
                               );
                             }}
                             placeholder="Enter a number"
-                            className="w-full rounded-md border border-[var(--zb-grid-rule)] bg-paper px-3 py-2 text-sm text-ink"
+                            className="w-full rounded-md border border-[var(--zb-grid-rule,#e2e8f0)] bg-paper px-3 py-2 text-sm text-ink outline-none focus:border-[var(--zb-focus-ring,#059478)] focus:ring-1 focus:ring-[var(--zb-focus-ring,#059478)]"
                           />
                         </label>
 
@@ -2545,50 +2884,53 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
           {...rest}
         />
 
-        {savedViewNotification ? (
-          <div className="fixed bottom-6 right-6 z-[60] flex w-max max-w-[calc(100vw-3rem)] items-center gap-3 rounded-lg border border-[var(--zb-grid-rule)] bg-paper px-4 py-3 text-sm text-ink shadow-xl">
-            <span
-              aria-hidden="true"
-              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--zb-grid-accent)] text-xs font-semibold text-white"
-            >
-              ✓
-            </span>
+        {savedViewNotifications.length > 0 ? (
+          <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex max-h-[calc(100dvh-2rem)] w-[324px] max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto">
+            {savedViewNotifications.map((notification) => (
+              <div
+                key={notification.id}
+                className="pointer-events-auto flex items-center gap-2 rounded-lg bg-[#111827] px-3 py-3 text-xs font-semibold leading-[18px] text-white shadow-md"
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#99f6e4]"
+                />
 
-            <span
-              role="status"
-              aria-live="polite"
-              aria-atomic="true"
-              className="min-w-0 break-words"
-            >
-              {savedViewNotification.message}
-            </span>
+                <span
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                  className="min-w-0 flex-1 break-words"
+                >
+                  {notification.message}
+                </span>
 
-            <div className="flex shrink-0 items-center gap-3">
-              {savedViewNotification.undo ? (
+                {notification.undo ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      viewButtonRefs.current[selectedView]?.focus();
+                      handleUndoSavedView(notification);
+                    }}
+                    className="shrink-0 cursor-pointer rounded-sm border-0 bg-transparent font-semibold text-[#99f6e4] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                  >
+                    Undo
+                  </button>
+                ) : null}
+
                 <button
                   type="button"
+                  aria-label="Close saved view notification"
                   onClick={() => {
                     viewButtonRefs.current[selectedView]?.focus();
-                    handleUndoSavedView();
+                    dismissSavedViewNotification(notification.id);
                   }}
-                  className="cursor-pointer rounded-sm font-semibold text-[var(--zb-grid-accent)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--zb-grid-ink)]"
+                  className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent p-0 text-white hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                 >
-                  Undo
+                  <X size={12} aria-hidden="true" />
                 </button>
-              ) : null}
-
-              <button
-                type="button"
-                aria-label="Close saved view notification"
-                onClick={() => {
-                  viewButtonRefs.current[selectedView]?.focus();
-                  setSavedViewNotification(null);
-                }}
-                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-lg leading-none text-[var(--zb-grid-muted)] hover:bg-[var(--zb-grid-sunk)] hover:text-[var(--zb-grid-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--zb-grid-ink)]"
-              >
-                <span aria-hidden="true">×</span>
-              </button>
-            </div>
+              </div>
+            ))}
           </div>
         ) : null}
 
@@ -2716,6 +3058,148 @@ export function DataGridPlayground(props: DataGridPlaygroundProps) {
             </button>
           </div>
         </form>
+      </dialog>
+
+      <dialog
+        ref={customViewDialogRef}
+        tabIndex={-1}
+        aria-labelledby={customViewDialogTitleId}
+        aria-describedby={
+          customViewDialog?.action === "delete" ? customViewDialogDescriptionId : undefined
+        }
+        onCancel={(event) => {
+          event.preventDefault();
+          handleCloseCustomViewDialog();
+        }}
+        className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-xl border border-rule bg-paper p-0 text-ink shadow-xl outline-none backdrop:bg-black/40"
+      >
+        {customViewDialog ? (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+
+              if (customViewDialog.action === "rename") {
+                handleRenameSavedView();
+              } else {
+                handleDeleteSavedView();
+              }
+            }}
+          >
+            <div className="flex items-start justify-between gap-3 px-5 pt-5">
+              <div className="flex min-w-0 items-start gap-2">
+                {customViewDialog.action === "delete" ? (
+                  <TriangleAlert
+                    size={20}
+                    aria-hidden="true"
+                    className="mt-0.5 shrink-0 text-red-600"
+                  />
+                ) : null}
+
+                <h2
+                  id={customViewDialogTitleId}
+                  className="min-w-0 break-words text-base font-semibold"
+                >
+                  {customViewDialog.action === "rename"
+                    ? `Rename ${customViewDialog.view}`
+                    : `Delete ${customViewDialog.view}?`}
+                </h2>
+              </div>
+
+              <button
+                type="button"
+                aria-label="Close dialog"
+                onClick={handleCloseCustomViewDialog}
+                className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border-0 bg-transparent p-0 text-[var(--zb-grid-muted,#64748b)] hover:bg-[var(--zb-grid-sunk,#f1f5f9)] hover:text-ink"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="px-5 py-5">
+              {customViewDialog.action === "rename" ? (
+                <>
+                  <label htmlFor={renameViewFieldId} className="mb-2 block text-sm font-medium">
+                    View name
+                  </label>
+
+                  <div className="zb-grid__rename-view-field">
+                    <input
+                      id={renameViewFieldId}
+                      type="text"
+                      value={renameViewName}
+                      maxLength={CUSTOM_VIEW_NAME_LIMIT}
+                      aria-invalid={Boolean(customViewError)}
+                      aria-describedby={customViewError ? customViewErrorId : undefined}
+                      onChange={(event) => {
+                        setRenameViewName(event.target.value);
+                        setCustomViewError("");
+                      }}
+                    />
+                  </div>
+
+                  <div className="mt-1.5 text-right text-xs text-[var(--zb-grid-muted)]">
+                    {renameViewName.length}/{CUSTOM_VIEW_NAME_LIMIT}
+                  </div>
+                </>
+              ) : (
+                <div
+                  id={customViewDialogDescriptionId}
+                  className="space-y-3 text-sm text-[var(--zb-grid-muted)]"
+                >
+                  <p>
+                    This deletes{" "}
+                    <span className="font-medium text-ink">{customViewDialog.view}</span>. It can’t
+                    be undone. Patient records aren’t affected.
+                  </p>
+
+                  {selectedView === customViewDialog.view ? (
+                    <p>You’re on this view now, so Overview opens after it’s deleted.</p>
+                  ) : null}
+                </div>
+              )}
+
+              {customViewError ? (
+                <p
+                  id={customViewErrorId}
+                  role="alert"
+                  className="mt-3 text-sm font-medium text-ink"
+                >
+                  {customViewError}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[var(--zb-grid-rule,#e2e8f0)] px-5 py-4">
+              <button
+                type="button"
+                data-custom-view-initial-focus={
+                  customViewDialog.action === "delete" ? true : undefined
+                }
+                onClick={handleCloseCustomViewDialog}
+                className="zb-grid__custom-view-cancel cursor-pointer rounded-lg px-3 py-1.5 text-sm font-medium text-ink"
+              >
+                Cancel
+              </button>
+
+              {customViewDialog.action === "rename" ? (
+                <button
+                  type="submit"
+                  disabled={!renameViewName.trim()}
+                  className="cursor-pointer rounded-md border-0 bg-[var(--zb-accent,#067662)] px-4 py-2 text-sm font-semibold text-white hover:bg-[color-mix(in_srgb,var(--zb-accent,#067662)_90%,black)] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Rename
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="cursor-pointer rounded-md bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700"
+                >
+                  Delete view
+                </button>
+              )}
+            </div>
+          </form>
+        ) : null}
       </dialog>
 
       {pendingExit && (

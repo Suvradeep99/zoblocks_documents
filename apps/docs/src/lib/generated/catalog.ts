@@ -6129,6 +6129,7 @@ export const CATALOG: ComponentDoc[] = [
       "Toolbar, criteria and filter panel",
       "The predicate matched nobody",
       "Saved views, including modified and overflowed views",
+      "Custom saved view management actions",
       "Save changes and alternative save actions",
       "Search pending, results, empty and error states",
       "Search scope selection",
@@ -6768,6 +6769,8 @@ export const CATALOG: ComponentDoc[] = [
         "Configure the built-in toolbar when the host needs saved views, search, filter and sort actions, view settings, column visibility or full-screen presentation.",
         "Use the layout slots when the host needs a consistent place for custom toolbar controls, active criteria or a filter editor.",
         "Keep data retrieval, predicate evaluation, authorization and saved-view persistence in the host. The grid manages presentation and interaction state, not access policy.",
+        "Configure savedViews.customViewActions to expose Rename, Duplicate and Delete actions for eligible custom views supplied through moreItems.",
+        "Supply only permitted custom view action callbacks and validate authorization again in the host before performing a mutation.",
         "Supply only permitted search fields and return authorized results from the host search implementation.",
         "Check the search request's AbortSignal before publishing matching rows or updating coverage. A superseded request must not overwrite newer results.",
         "Implement search.onClear to restore the unsearched rows and their corresponding coverage.",
@@ -6819,6 +6822,10 @@ export const CATALOG: ComponentDoc[] = [
         "detail": "Saved views use a keyboard-navigable tab list. Toolbar buttons, menus and the Manage columns dialog support keyboard interaction and focus restoration."
       },
       {
+        "label": "Custom saved view actions support keyboard interaction",
+        "detail": "Custom view action menus support keyboard activation, arrow navigation, Home, End and Escape. Closing the submenu restores focus to its trigger without changing the selected view."
+      },
+      {
         "label": "Shortcuts are scoped to the grid",
         "detail": "F opens Filter, S opens Sort, Shift+V opens View settings, Shift+C opens Manage columns, and Ctrl or Meta+F opens Search when the corresponding action is available. Shortcuts do not intercept ordinary typing in editable controls."
       },
@@ -6846,7 +6853,8 @@ export const CATALOG: ComponentDoc[] = [
       "Selection is controlled by the host. Row expansion is not provided, and destructive bulk actions remain the responsibility of the host.",
       "Filtering remains caller-owned. Built-in Filter and Sort actions request host behavior, while the toolbar, criteria and filter-panel slots allow custom controls and editors.",
       "Search interaction state, debouncing, cancellation and result feedback are managed by the grid. The host supplies the search implementation, permitted fields and resulting rows.",
-      "Saved views and save actions are configured by the host. The grid does not provide a persistence service or enforce authorization.",
+      "Saved views, save actions and custom view management actions are configured by the host. The grid does not provide a persistence service or enforce authorization.",
+      "Custom view Rename, Duplicate and Delete actions request host behavior. Confirmation dialogs, name validation, mutation handling and notifications remain host responsibilities.",
       "The responsive toolbar supports compact layouts, but a dedicated phone layout is not provided.",
       "The export helper produces delimited text, not XLSX. Typed cells are the stronger answer to formula injection; the quote prefix is what is available without a writer dependency.",
       "`status` columns sort by a declared order that the caller supplies. There is no terminology binding, so a mis-declared order sorts wrongly and nothing catches it.",
@@ -7043,9 +7051,9 @@ export const CATALOG: ComponentDoc[] = [
       {
         "id": "built-in-toolbar",
         "title": "Built-in toolbar with host-owned behavior",
-        "description": "Configure saved views, search, filter and sort actions, view settings, criteria visibility and full-screen presentation through typed props. The grid owns the interaction surfaces; the host supplies authorized data, editor behavior and persistence. Search results are published through rows, and onClear restores the unsearched data.",
+        "description": "Configure saved views, custom view management, search, filter and sort actions, view settings, criteria visibility and full-screen presentation through typed props. The grid owns the interaction surfaces; the host supplies authorized data, editor behavior, saved view mutations and persistence. Search results are published through rows, and onClear restores the unsearched data.",
         "group": "Layout",
-        "code": "<DataGrid\n  {...props}\n  rows={displayedRows}\n  coverage={coverage}\n  density={density}\n  savedViews={{\n    items: [\n      { key: \"overview\", label: \"Overview\" },\n      { key: \"patients\", label: \"Patients\" },\n      { key: \"appointments\", label: \"Appointments\" },\n    ],\n    selectedKey: selectedViewKey,\n    onSelectionChange: selectView,\n    saveChanges: {\n      modified: viewModified,\n      canSave: canSaveViews,\n      onSave: saveView,\n      onSaveAsNew: saveAsNewView,\n      onRevert: revertView,\n    },\n  }}\n  search={{\n    placeholder: \"Search records\",\n    debounceMs: 300,\n    onSearch: async ({ query, fields, signal }) => {\n      const result = await searchRecords({\n        query,\n        fields,\n        signal,\n      });\n\n      if (signal.aborted) return {};\n\n      setDisplayedRows(result.rows);\n      return { total: result.total };\n    },\n    onClear: restoreUnsearchedRows,\n  }}\n  filter={{\n    open: filterOpen,\n    onOpen: openFilterEditor,\n  }}\n  sortAction={{\n    open: sortOpen,\n    onOpen: openSortEditor,\n  }}\n  viewSettings={{\n    onDensityChange: setDensity,\n  }}\n  criteria={<CriteriaSummary />}\n  criteriaVisibility={{\n    visible: criteriaVisible,\n    onVisibilityChange: requestCriteriaVisibility,\n  }}\n  collapsibleToolbar\n  fullScreen\n/>"
+        "code": "<DataGrid\n  {...props}\n  rows={displayedRows}\n  coverage={coverage}\n  density={density}\n  savedViews={{\n    items: [\n      { key: \"overview\", label: \"Overview\" },\n      { key: \"patients\", label: \"Patients\" },\n      { key: \"appointments\", label: \"Appointments\" },\n    ],\n    moreItems: customSavedViews,\n    selectedKey: selectedViewKey,\n    onSelectionChange: selectView,\n    customViewActions: {\n      onRename: requestRenameView,\n      onDuplicate: requestDuplicateView,\n      onDelete: requestDeleteView,\n    },\n    saveChanges: {\n      modified: viewModified,\n      canSave: canSaveViews,\n      onSave: saveView,\n      onSaveAsNew: saveAsNewView,\n      onRevert: revertView,\n    },\n  }}\n  search={{\n    placeholder: \"Search records\",\n    debounceMs: 300,\n    onSearch: async ({ query, fields, signal }) => {\n      const result = await searchRecords({\n        query,\n        fields,\n        signal,\n      });\n\n      if (signal.aborted) return {};\n\n      setDisplayedRows(result.rows);\n      return { total: result.total };\n    },\n    onClear: restoreUnsearchedRows,\n  }}\n  filter={{\n    open: filterOpen,\n    onOpen: openFilterEditor,\n  }}\n  sortAction={{\n    open: sortOpen,\n    onOpen: openSortEditor,\n  }}\n  viewSettings={{\n    onDensityChange: setDensity,\n  }}\n  criteria={<CriteriaSummary />}\n  criteriaVisibility={{\n    visible: criteriaVisible,\n    onVisibilityChange: requestCriteriaVisibility,\n  }}\n  collapsibleToolbar\n  fullScreen\n/>"
       },
       {
         "id": "coverage",

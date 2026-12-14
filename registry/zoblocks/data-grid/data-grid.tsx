@@ -67,6 +67,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Columns3,
+  Copy,
   Ellipsis,
   EyeOff,
   Filter,
@@ -78,6 +79,7 @@ import {
   Minimize2,
   PanelTopClose,
   PanelTopOpen,
+  Pencil,
   Pin,
   PinOff,
   RotateCcw,
@@ -85,6 +87,7 @@ import {
   Save,
   Search,
   SlidersHorizontal,
+  Trash2,
   Type,
   X,
 } from "lucide-react";
@@ -200,18 +203,46 @@ export interface DataGridColumn<Row> extends GridColumnSpec<Row> {
 }
 
 /** A host-configured saved view displayed in the grid toolbar. */
+/** Host-provided summary of a saved view's configuration. */
+export interface DataGridSavedViewSummary {
+  /** View ownership or protection description. */
+  description: string;
+
+  /** Human-readable summary of saved filters. */
+  filters: string;
+
+  /** Human-readable summary of saved sorting. */
+  sort: string;
+
+  /** Human-readable summary of saved grouping. */
+  group: string;
+
+  /** Human-readable summary of visible columns. */
+  columns: string;
+
+  /** Human-readable summary of saved density. */
+  density: string;
+}
+
 export interface DataGridSavedView {
   key: string;
   label: string;
   disabled?: boolean;
   disabledReason?: string;
   dirty?: boolean;
+
+  /** Optional read-only configuration preview. */
+  summary?: DataGridSavedViewSummary;
 }
 
-/** A field that the host makes available for searching. */
+/** A field or field group that the host makes available for searching. */
 export interface DataGridSearchField {
   key: string;
   label: string;
+
+  /** Compact label displayed in the search scope trigger. */
+  shortLabel?: string;
+
   disabled?: boolean;
 }
 
@@ -228,6 +259,9 @@ export interface DataGridSearchScopeConfig {
 
   /** Whether changing the selection reruns an active search. */
   rerunOnSelectionChange?: boolean;
+
+  /** Optional explanatory text displayed below the search scope options. */
+  description?: string;
 
   onSelectionChange: (selected: readonly string[]) => void;
 }
@@ -305,10 +339,28 @@ export interface DataGridSaveChangesConfig {
 }
 
 /**
+ * Host-controlled management actions for custom saved views.
+ *
+ * The grid renders the action entry points. The host owns saved view
+ * mutations, validation, permissions and persistence.
+ */
+export interface DataGridSavedViewActions {
+  /** Request renaming a custom saved view. */
+  onRename?: (key: string) => void;
+
+  /** Request duplicating a custom saved view. */
+  onDuplicate?: (key: string) => void;
+
+  /** Request deleting a custom saved view. */
+  onDelete?: (key: string) => void;
+}
+
+/**
  * Controlled saved view selection.
  *
  * The host owns view configuration, selection and persistence.
- * The grid renders the tabs, overflow menu and optional save actions.
+ * The grid renders the tabs, overflow menu, optional save actions
+ * and custom saved view management actions.
  * Internal presentation state, including column visibility, is not
  * automatically persisted as part of a saved view.
  */
@@ -320,6 +372,14 @@ export interface DataGridSavedViewsConfig {
 
   /** Loading state of the additional saved views. */
   moreStatus?: "loading" | "ready" | "error";
+
+  /**
+   * Optional management actions for enabled custom views in moreItems.
+   * Only actions with configured callbacks are displayed.
+   * Standard views, including overflowed standard views, do not expose
+   * these actions. The host owns confirmation, authorization and persistence.
+   */
+  customViewActions?: DataGridSavedViewActions;
 
   /** Optional controls for saving and reverting view changes. */
   saveChanges?: DataGridSaveChangesConfig;
@@ -884,6 +944,95 @@ export function DataGrid<Row>({
     };
   }, [viewSettingsOpen]);
   const [moreViewsOpen, setMoreViewsOpen] = React.useState(false);
+  const [moreViewsQuery, setMoreViewsQuery] = React.useState("");
+  const [customViewActionKey, setCustomViewActionKey] = React.useState<string | null>(null);
+
+  const [customViewActionPosition, setCustomViewActionPosition] = React.useState({ x: 0, y: 0 });
+
+  const customViewActionMenuId = React.useId();
+
+  const customViewActionTriggerRef = React.useRef<HTMLButtonElement | null>(null);
+
+  const customViewActionMenuRef = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (customViewActionKey === null) return;
+
+    const trigger = customViewActionTriggerRef.current;
+    const menu = customViewActionMenuRef.current;
+
+    if (!trigger?.isConnected || !menu) {
+      setCustomViewActionKey(null);
+      return;
+    }
+
+    const rect = trigger.getBoundingClientRect();
+    const menuWidth = menu.offsetWidth;
+    const menuHeight = menu.offsetHeight;
+    const viewportPadding = 8;
+    const gap = 4;
+
+    const x = Math.max(
+      viewportPadding,
+      Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - viewportPadding),
+    );
+
+    const preferredY =
+      rect.bottom + gap + menuHeight <= window.innerHeight - viewportPadding
+        ? rect.bottom + gap
+        : rect.top - menuHeight - gap;
+
+    const y = Math.max(
+      viewportPadding,
+      Math.min(preferredY, window.innerHeight - menuHeight - viewportPadding),
+    );
+
+    setCustomViewActionPosition({ x, y });
+
+    menu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  }, [customViewActionKey]);
+
+  React.useEffect(() => {
+    if (customViewActionKey === null) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+
+      if (!(target instanceof Node)) return;
+
+      if (
+        customViewActionMenuRef.current?.contains(target) ||
+        customViewActionTriggerRef.current?.contains(target)
+      ) {
+        return;
+      }
+
+      setCustomViewActionKey(null);
+    };
+
+    const handleViewportChange = () => {
+      const menu = customViewActionMenuRef.current;
+
+      if (menu?.contains(document.activeElement)) {
+        customViewActionTriggerRef.current?.focus({
+          preventScroll: true,
+        });
+      }
+
+      setCustomViewActionKey(null);
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("resize", handleViewportChange);
+    window.addEventListener("scroll", handleViewportChange, true);
+
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("resize", handleViewportChange);
+      window.removeEventListener("scroll", handleViewportChange, true);
+    };
+  }, [customViewActionKey]);
+  const moreViewsSearchRef = React.useRef<HTMLInputElement>(null);
+  const shouldFocusMoreViewsSearchOnOpenRef = React.useRef(true);
 
   const moreViewsTriggerRef = React.useRef<HTMLButtonElement>(null);
   const handleMoreViewsTriggerRef = React.useCallback((element: HTMLButtonElement | null) => {
@@ -1359,6 +1508,7 @@ export function DataGrid<Row>({
   const [searchScopeAnnouncement, setSearchScopeAnnouncement] = React.useState("");
 
   const searchInputRef = React.useRef<HTMLInputElement>(null);
+  const shouldFocusSearchOnOpenRef = React.useRef(true);
   const searchContainerRef = React.useRef<HTMLDivElement>(null);
   const searchTriggerRef = React.useRef<HTMLButtonElement>(null);
   const searchSettingsTriggerRef = React.useRef<HTMLButtonElement>(null);
@@ -1394,6 +1544,17 @@ export function DataGrid<Row>({
   const selectableSearchFields = searchScope?.fields ?? [];
 
   const showSearchSettings = selectableSearchFields.filter((field) => !field.disabled).length > 1;
+
+  const effectiveSelectedSearchFields = selectableSearchFields.filter(
+    (field) => !field.disabled && effectiveSearchScope.fields.includes(field.key),
+  );
+
+  const selectedSearchField = effectiveSelectedSearchFields[0];
+
+  const searchScopeLabel =
+    effectiveSelectedSearchFields.length === 1 && selectedSearchField
+      ? (selectedSearchField.shortLabel ?? selectedSearchField.label)
+      : `${effectiveSelectedSearchFields.length} fields`;
 
   const manageColumnsSearchRef = React.useRef<HTMLInputElement>(null);
   const manageColumnsDialogRef = React.useRef<HTMLDialogElement>(null);
@@ -1471,14 +1632,15 @@ export function DataGrid<Row>({
   const toolbarTooltip = useGridToolbarTooltip(
     manageColumnsOpen ||
       viewSettingsOpen ||
-      moreViewsOpen ||
       saveOptionsOpen ||
       moreActionsOpen ||
       searchSettingsOpen ||
+      customViewActionKey !== null ||
       Boolean(sortMenu) ||
       Boolean(activeSubmenu) ||
       Boolean(filter?.open) ||
       Boolean(sortAction?.open),
+    moreViewsOpen,
   );
 
   const sortMenuRef = React.useRef<HTMLDivElement>(null);
@@ -1609,19 +1771,19 @@ export function DataGrid<Row>({
   }, [hiddenColumnKeys, manageColumnsOpen]);
 
   React.useEffect(() => {
-    if (!moreViewsOpen) return;
-
-    const menu = moreViewsMenuRef.current;
-
-    const firstItem = menu?.querySelector<HTMLButtonElement>(
-      '[role="menuitemradio"]:not(:disabled)',
-    );
-
-    if (firstItem) {
-      firstItem.focus();
-    } else {
-      menu?.focus();
+    if (!moreViewsOpen) {
+      setMoreViewsQuery("");
+      setCustomViewActionKey(null);
+      return;
     }
+
+    if (shouldFocusMoreViewsSearchOnOpenRef.current) {
+      moreViewsSearchRef.current?.focus();
+    } else {
+      moreViewsMenuRef.current?.focus({ preventScroll: true });
+    }
+
+    shouldFocusMoreViewsSearchOnOpenRef.current = true;
 
     const handleOutsidePointer = (event: PointerEvent) => {
       const target = event.target;
@@ -1826,10 +1988,14 @@ export function DataGrid<Row>({
     searchRetryCount,
   ]);
 
-  // Focus the search input when the control expands.
+  // Focus the search input on keyboard-triggered expansion.
   React.useEffect(() => {
     if (searchOpen) {
-      searchInputRef.current?.focus();
+      if (shouldFocusSearchOnOpenRef.current) {
+        searchInputRef.current?.focus();
+      }
+
+      shouldFocusSearchOnOpenRef.current = true;
     } else if (wasSearchOpenRef.current) {
       if (shouldRestoreSearchFocusRef.current) {
         searchTriggerRef.current?.focus();
@@ -1841,22 +2007,23 @@ export function DataGrid<Row>({
     wasSearchOpenRef.current = searchOpen;
   }, [searchOpen]);
 
-  // Dismiss search settings and collapse an empty search on outside clicks.
+  // Dismiss search settings when clicking outside the settings controls.
   React.useEffect(() => {
-    if (!searchOpen) return;
+    if (!searchOpen || !searchSettingsOpen) return;
 
     const handleOutsidePointer = (event: PointerEvent) => {
       const target = event.target;
 
       if (!(target instanceof Node)) return;
-      if (searchContainerRef.current?.contains(target)) return;
+
+      const settingsPopover = searchContainerRef.current?.querySelector(
+        ".zb-grid__search-settings",
+      );
+
+      if (settingsPopover?.contains(target)) return;
+      if (searchSettingsTriggerRef.current?.contains(target)) return;
 
       setSearchSettingsOpen(false);
-
-      if (!searchQuery.trim()) {
-        shouldRestoreSearchFocusRef.current = false;
-        setSearchOpen(false);
-      }
     };
 
     document.addEventListener("pointerdown", handleOutsidePointer);
@@ -1864,7 +2031,7 @@ export function DataGrid<Row>({
     return () => {
       document.removeEventListener("pointerdown", handleOutsidePointer);
     };
-  }, [searchOpen, searchQuery]);
+  }, [searchOpen, searchSettingsOpen]);
 
   const handleSearchQueryChange = (query: string) => {
     if (query === searchQuery) return;
@@ -1886,6 +2053,13 @@ export function DataGrid<Row>({
     handleSearchQueryChange("");
     setSearchSettingsOpen(false);
     searchInputRef.current?.focus();
+  };
+
+  const handleCloseSearch = () => {
+    handleSearchQueryChange("");
+    setSearchSettingsOpen(false);
+    shouldRestoreSearchFocusRef.current = true;
+    setSearchOpen(false);
   };
 
   const handleRetrySearch = () => {
@@ -2719,6 +2893,7 @@ export function DataGrid<Row>({
   };
 
   const closeMoreViews = (restoreFocus = false) => {
+    setCustomViewActionKey(null);
     setMoreViewsOpen(false);
 
     if (restoreFocus) {
@@ -2726,55 +2901,136 @@ export function DataGrid<Row>({
     }
   };
 
+  const closeCustomViewActions = (restoreFocus = false) => {
+    setCustomViewActionKey(null);
+
+    if (restoreFocus) {
+      customViewActionTriggerRef.current?.focus();
+    }
+  };
+
+  const openCustomViewActions = (key: string, trigger: HTMLButtonElement) => {
+    toolbarTooltip.dismiss();
+
+    if (customViewActionKey === key) {
+      closeCustomViewActions(true);
+      return;
+    }
+
+    const rect = trigger.getBoundingClientRect();
+
+    setCustomViewActionPosition({
+      x: Math.max(8, rect.right - 168),
+      y: rect.bottom + 4,
+    });
+
+    customViewActionTriggerRef.current = trigger;
+    setCustomViewActionKey(key);
+  };
+
+  const handleCustomViewAction = (action: "rename" | "duplicate" | "delete", key: string) => {
+    const callback =
+      action === "rename"
+        ? savedViews?.customViewActions?.onRename
+        : action === "duplicate"
+          ? savedViews?.customViewActions?.onDuplicate
+          : savedViews?.customViewActions?.onDelete;
+
+    if (!callback) return;
+
+    closeMoreViews(true);
+    callback(key);
+  };
+
   const handleMoreViewsKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+
+      if (customViewActionKey !== null) {
+        closeCustomViewActions(true);
+        return;
+      }
+
+      if (toolbarTooltip.visible) {
+        toolbarTooltip.dismiss();
+        return;
+      }
+
       closeMoreViews(true);
       return;
     }
 
     if (event.key === "Tab") {
-      closeMoreViews(true);
       return;
     }
 
     const items = Array.from(
       moreViewsMenuRef.current?.querySelectorAll<HTMLButtonElement>(
-        '[role="menuitemradio"]:not(:disabled)',
+        "[data-grid-more-view-option]:not(:disabled)",
       ) ?? [],
     );
 
     if (!items.length) return;
 
-    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+    const searchInput = moreViewsSearchRef.current;
+    const isSearchFocused = document.activeElement === searchInput;
 
-    let nextIndex: number;
+    if (isSearchFocused) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        items[0]?.focus();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        items[items.length - 1]?.focus();
+      }
+
+      return;
+    }
+
+    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
 
     switch (event.key) {
       case "ArrowDown":
-        nextIndex = (currentIndex + 1) % items.length;
+        event.preventDefault();
+
+        if (currentIndex === items.length - 1) {
+          searchInput?.focus();
+        } else {
+          items[currentIndex + 1]?.focus();
+        }
         break;
 
       case "ArrowUp":
-        nextIndex = currentIndex <= 0 ? items.length - 1 : currentIndex - 1;
+        event.preventDefault();
+
+        if (currentIndex <= 0) {
+          searchInput?.focus();
+        } else {
+          items[currentIndex - 1]?.focus();
+        }
         break;
 
       case "Home":
-        nextIndex = 0;
+        event.preventDefault();
+        items[0]?.focus();
         break;
 
       case "End":
-        nextIndex = items.length - 1;
+        event.preventDefault();
+        items[items.length - 1]?.focus();
         break;
 
       default:
         return;
     }
-
-    event.preventDefault();
-    items[nextIndex]?.focus();
   };
+
+  const customViewActions = savedViews?.customViewActions;
+
+  const hasCustomViewActions = Boolean(
+    customViewActions?.onRename || customViewActions?.onDuplicate || customViewActions?.onDelete,
+  );
 
   const allSavedViews = [...(savedViews?.items ?? []), ...(savedViews?.moreItems ?? [])];
 
@@ -2792,10 +3048,6 @@ export function DataGrid<Row>({
     selectedSavedView &&
     !preferredSavedViews.some((view) => view.key === selectedSavedView.key)
   ) {
-    if (preferredSavedViews.length > 0) {
-      preferredSavedViews.pop();
-    }
-
     preferredSavedViews.push(selectedSavedView);
   }
   const getSavedViewMeasurementKey = (view: DataGridSavedView) =>
@@ -2827,8 +3079,7 @@ export function DataGrid<Row>({
   let truncateSelectedSavedView = false;
 
   const getActionLayout = () => {
-    const moveFullScreenToMore =
-      Boolean(fullScreen) && overflowSecondaryActions && (toolbarExpanded || fullScreenActive);
+    const moveFullScreenToMore = Boolean(fullScreen) && overflowSecondaryActions && toolbarExpanded;
 
     const moveCriteriaToMore =
       criteriaVisibility != null && overflowSecondaryActions && !compactToolbar;
@@ -2847,10 +3098,9 @@ export function DataGrid<Row>({
 
       showSortAction: sortAction != null && toolbarExpanded && !compactToolbar,
 
-      showSearchAction: searchEnabled && (toolbarExpanded || searchOpen || compactToolbar),
+      showSearchAction: searchEnabled,
 
-      showFullScreenAction:
-        Boolean(fullScreen) && (toolbarExpanded || fullScreenActive) && !moveFullScreenToMore,
+      showFullScreenAction: Boolean(fullScreen) && toolbarExpanded && !moveFullScreenToMore,
 
       showCriteriaAction: criteriaVisibility != null && !compactToolbar && !moveCriteriaToMore,
 
@@ -2919,7 +3169,7 @@ export function DataGrid<Row>({
       widths.push(searchOpen ? searchFieldWidth : controlWidth);
     }
 
-    if (hasPrimaryActions && hasSecondaryActions) {
+    if (toolbarExpanded && hasPrimaryActions && hasSecondaryActions) {
       widths.push(1);
     }
 
@@ -3010,6 +3260,27 @@ export function DataGrid<Row>({
   const overflowSavedViews = uniqueSavedViews.filter(
     (view) => !visibleSavedViews.some((visible) => visible.key === view.key),
   );
+
+  const standardSavedViewKeys = new Set((savedViews?.items ?? []).map((view) => view.key));
+
+  const customSavedViews = uniqueSavedViews.filter((view) => !standardSavedViewKeys.has(view.key));
+
+  const overflowStandardSavedViews = overflowSavedViews.filter((view) =>
+    standardSavedViewKeys.has(view.key),
+  );
+
+  const normalizedMoreViewsQuery = moreViewsQuery.trim().toLowerCase();
+
+  const matchesMoreViewsQuery = (view: DataGridSavedView) =>
+    view.label.toLowerCase().includes(normalizedMoreViewsQuery);
+
+  const filteredCustomSavedViews = customSavedViews.filter(matchesMoreViewsQuery);
+
+  const filteredOverflowStandardSavedViews =
+    overflowStandardSavedViews.filter(matchesMoreViewsQuery);
+
+  const hasMatchingMoreViews =
+    filteredCustomSavedViews.length > 0 || filteredOverflowStandardSavedViews.length > 0;
 
   const hasSavedViews = savedViews != null && visibleSavedViews.length > 0;
 
@@ -3114,6 +3385,7 @@ export function DataGrid<Row>({
               if (searchOpen) {
                 searchInputRef.current?.focus();
               } else {
+                shouldFocusSearchOnOpenRef.current = true;
                 setSearchOpen(true);
               }
             };
@@ -3263,14 +3535,19 @@ export function DataGrid<Row>({
                           disabled={view.disabled}
                           disabledReason={view.disabledReason}
                           dot={view.dirty ? "dirty" : undefined}
+                          data-grid-view-summary={
+                            view.summary ? JSON.stringify(view.summary) : undefined
+                          }
                           data-grid-tooltip={
-                            view.dirty && savedViews.saveChanges?.canSave === false
-                              ? truncateSelectedSavedView && view.key === savedViews.selectedKey
-                                ? `${view.label} — You can change this view but not save it.`
-                                : "You can change this view but not save it."
-                              : truncateSelectedSavedView && view.key === savedViews.selectedKey
-                                ? view.label
-                                : undefined
+                            view.summary
+                              ? view.label
+                              : view.dirty && savedViews.saveChanges?.canSave === false
+                                ? truncateSelectedSavedView && view.key === savedViews.selectedKey
+                                  ? `${view.label} — You can change this view but not save it.`
+                                  : "You can change this view but not save it."
+                                : truncateSelectedSavedView && view.key === savedViews.selectedKey
+                                  ? view.label
+                                  : undefined
                           }
                           aria-description={
                             view.dirty && savedViews.saveChanges?.canSave === false
@@ -3291,15 +3568,24 @@ export function DataGrid<Row>({
                         type="button"
                         data-grid-toolbar-focus="more-views"
                         className="zb-grid__more-views-trigger"
-                        aria-haspopup="menu"
+                        aria-haspopup="dialog"
                         aria-expanded={moreViewsOpen}
                         aria-controls={moreViewsOpen ? moreViewsMenuId : undefined}
                         data-grid-tooltip="More views"
-                        onClick={() => setMoreViewsOpen((open) => !open)}
+                        onClick={(event) => {
+                          shouldFocusMoreViewsSearchOnOpenRef.current = event.detail === 0;
+                          setMoreViewsOpen((open) => !open);
+                        }}
                         onKeyDown={(event) => {
                           if (event.key === "ArrowDown") {
                             event.preventDefault();
-                            setMoreViewsOpen(true);
+                            shouldFocusMoreViewsSearchOnOpenRef.current = true;
+
+                            if (moreViewsOpen) {
+                              moreViewsSearchRef.current?.focus();
+                            } else {
+                              setMoreViewsOpen(true);
+                            }
                           }
                         }}
                       >
@@ -3312,9 +3598,8 @@ export function DataGrid<Row>({
                           ref={moreViewsMenuRef}
                           id={moreViewsMenuId}
                           className="zb-menu zb-menu--anchored zb-grid__more-views-menu"
-                          role="menu"
+                          role="dialog"
                           aria-label="More views"
-                          aria-orientation="vertical"
                           tabIndex={-1}
                           onKeyDown={handleMoreViewsKeyDown}
                           onBlur={(event) => {
@@ -3327,7 +3612,74 @@ export function DataGrid<Row>({
                             }
                           }}
                         >
+                          <div className="zb-grid__more-views-search">
+                            <Search size={16} aria-hidden="true" />
+
+                            <input
+                              ref={moreViewsSearchRef}
+                              type="search"
+                              aria-label="Search views"
+                              placeholder="Search views"
+                              value={moreViewsQuery}
+                              onChange={(event) => setMoreViewsQuery(event.target.value)}
+                              autoComplete="off"
+                            />
+
+                            {moreViewsQuery ? (
+                              <button
+                                type="button"
+                                className="zb-grid__more-views-search-clear"
+                                aria-label="Clear view search"
+                                onClick={() => {
+                                  setMoreViewsQuery("");
+                                  moreViewsSearchRef.current?.focus();
+                                }}
+                              >
+                                <X size={14} aria-hidden="true" />
+                              </button>
+                            ) : null}
+                          </div>
+
                           <div className="zb-menu__list">
+                            {filteredOverflowStandardSavedViews.length > 0 ? (
+                              <div role="group" aria-label="Standard views">
+                                <div className="zb-grid__more-views-heading">
+                                  <span>Standard views</span>
+                                  <span>{filteredOverflowStandardSavedViews.length}</span>
+                                </div>
+
+                                {filteredOverflowStandardSavedViews.map((view) => (
+                                  <button
+                                    key={view.key}
+                                    type="button"
+                                    data-grid-more-view-option
+                                    data-grid-view-summary={
+                                      view.summary ? JSON.stringify(view.summary) : undefined
+                                    }
+                                    data-grid-tooltip={view.summary ? view.label : undefined}
+                                    aria-pressed={savedViews.selectedKey === view.key}
+                                    disabled={view.disabled}
+                                    title={view.disabledReason}
+                                    className="zb-menu__item"
+                                    onClick={() => {
+                                      closeMoreViews(true);
+                                      savedViews.onSelectionChange(view.key);
+                                    }}
+                                  >
+                                    <span className="zb-menu__label">{view.label}</span>
+
+                                    {savedViews.selectedKey === view.key ? (
+                                      <Check
+                                        size={14}
+                                        className="zb-grid__more-views-check"
+                                        aria-hidden="true"
+                                      />
+                                    ) : null}
+                                  </button>
+                                ))}
+                              </div>
+                            ) : null}
+
                             {savedViews.moreStatus === "loading" ? (
                               <div className="zb-grid__more-views-message" role="status">
                                 Loading views…
@@ -3336,31 +3688,191 @@ export function DataGrid<Row>({
                               <div className="zb-grid__more-views-message" role="status">
                                 Unable to load views.
                               </div>
-                            ) : !overflowSavedViews.length ? (
-                              <div className="zb-grid__more-views-message" role="status">
-                                No additional views
-                              </div>
                             ) : (
-                              overflowSavedViews.map((view) => (
-                                <button
-                                  key={view.key}
-                                  type="button"
-                                  role="menuitemradio"
-                                  aria-checked={savedViews.selectedKey === view.key}
-                                  disabled={view.disabled}
-                                  title={view.disabledReason}
-                                  tabIndex={-1}
-                                  className="zb-menu__item"
-                                  onClick={() => {
-                                    closeMoreViews(true);
-                                    savedViews.onSelectionChange(view.key);
-                                  }}
-                                >
-                                  <span className="zb-menu__label">{view.label}</span>
-                                </button>
-                              ))
+                              <>
+                                {customSavedViews.length > 0 ? (
+                                  <div role="group" aria-label="Custom views">
+                                    <div className="zb-grid__more-views-heading">
+                                      <span>Custom views</span>
+                                      <span>{filteredCustomSavedViews.length}</span>
+                                    </div>
+
+                                    {filteredCustomSavedViews.map((view) => (
+                                      <div
+                                        key={view.key}
+                                        className="zb-grid__more-view-row"
+                                        data-actions-open={
+                                          customViewActionKey === view.key ? "true" : undefined
+                                        }
+                                      >
+                                        <button
+                                          type="button"
+                                          data-grid-more-view-option
+                                          data-grid-tooltip-placement="left"
+                                          data-grid-view-summary={
+                                            view.summary ? JSON.stringify(view.summary) : undefined
+                                          }
+                                          data-grid-tooltip={view.summary ? view.label : undefined}
+                                          aria-pressed={savedViews.selectedKey === view.key}
+                                          disabled={view.disabled}
+                                          title={view.disabledReason}
+                                          className="zb-menu__item"
+                                          onClick={() => {
+                                            closeMoreViews(true);
+                                            savedViews.onSelectionChange(view.key);
+                                          }}
+                                        >
+                                          <span className="zb-menu__label">{view.label}</span>
+
+                                          {savedViews.selectedKey === view.key ? (
+                                            <Check
+                                              size={14}
+                                              className="zb-grid__more-views-check"
+                                              aria-hidden="true"
+                                            />
+                                          ) : null}
+                                        </button>
+
+                                        {hasCustomViewActions && !view.disabled ? (
+                                          <button
+                                            type="button"
+                                            className="zb-grid__custom-view-action-trigger"
+                                            aria-label={`Actions for ${view.label}`}
+                                            aria-haspopup="menu"
+                                            aria-expanded={customViewActionKey === view.key}
+                                            aria-controls={
+                                              customViewActionKey === view.key
+                                                ? customViewActionMenuId
+                                                : undefined
+                                            }
+                                            onClick={(event) => {
+                                              openCustomViewActions(view.key, event.currentTarget);
+                                            }}
+                                          >
+                                            <Ellipsis size={14} aria-hidden="true" />
+                                          </button>
+                                        ) : null}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : null}
+
+                                {!hasMatchingMoreViews ? (
+                                  <div className="zb-grid__more-views-message" role="status">
+                                    {normalizedMoreViewsQuery
+                                      ? "No matching views"
+                                      : "No additional views"}
+                                  </div>
+                                ) : null}
+                              </>
                             )}
                           </div>
+                          {customViewActionKey !== null && hasCustomViewActions ? (
+                            <div
+                              ref={customViewActionMenuRef}
+                              id={customViewActionMenuId}
+                              role="menu"
+                              aria-label="Custom view actions"
+                              className="zb-menu zb-grid__custom-view-action-menu"
+                              style={{
+                                left: customViewActionPosition.x,
+                                top: customViewActionPosition.y,
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === "Escape") {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  closeCustomViewActions(true);
+                                  return;
+                                }
+
+                                const items = Array.from(
+                                  event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                                    '[role="menuitem"]',
+                                  ),
+                                );
+
+                                const index = items.indexOf(
+                                  document.activeElement as HTMLButtonElement,
+                                );
+
+                                switch (event.key) {
+                                  case "ArrowDown":
+                                    event.preventDefault();
+                                    items[(index + 1) % items.length]?.focus();
+                                    break;
+
+                                  case "ArrowUp":
+                                    event.preventDefault();
+                                    items[(index - 1 + items.length) % items.length]?.focus();
+                                    break;
+
+                                  case "Home":
+                                    event.preventDefault();
+                                    items[0]?.focus();
+                                    break;
+
+                                  case "End":
+                                    event.preventDefault();
+                                    items[items.length - 1]?.focus();
+                                    break;
+
+                                  default:
+                                    return;
+                                }
+
+                                event.stopPropagation();
+                              }}
+                            >
+                              {customViewActions?.onRename ? (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="zb-menu__item"
+                                  onClick={() =>
+                                    handleCustomViewAction("rename", customViewActionKey)
+                                  }
+                                >
+                                  <Pencil size={14} aria-hidden="true" />
+                                  <span className="zb-menu__label">Rename</span>
+                                </button>
+                              ) : null}
+
+                              {customViewActions?.onDuplicate ? (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="zb-menu__item"
+                                  onClick={() =>
+                                    handleCustomViewAction("duplicate", customViewActionKey)
+                                  }
+                                >
+                                  <Copy size={14} aria-hidden="true" />
+                                  <span className="zb-menu__label">Duplicate</span>
+                                </button>
+                              ) : null}
+
+                              {customViewActions?.onDelete ? (
+                                <>
+                                  {customViewActions.onRename || customViewActions.onDuplicate ? (
+                                    <div role="separator" className="zb-menu__separator" />
+                                  ) : null}
+
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="zb-menu__item"
+                                    onClick={() =>
+                                      handleCustomViewAction("delete", customViewActionKey)
+                                    }
+                                  >
+                                    <Trash2 size={14} aria-hidden="true" />
+                                    <span className="zb-menu__label">Delete</span>
+                                  </button>
+                                </>
+                              ) : null}
+                            </div>
+                          ) : null}
                         </div>
                       ) : null}
                     </div>
@@ -3398,9 +3910,9 @@ export function DataGrid<Row>({
                     }}
                   >
                     {toolbarExpanded ? (
-                      <ChevronsLeft size={16} aria-hidden="true" />
-                    ) : (
                       <ChevronsRight size={16} aria-hidden="true" />
+                    ) : (
+                      <ChevronsLeft size={16} aria-hidden="true" />
                     )}
                   </button>
                 ) : null}
@@ -3705,26 +4217,28 @@ export function DataGrid<Row>({
                               type="button"
                               className="zb-grid__search-settings-trigger"
                               aria-label="Search settings"
+                              aria-description={`In: ${searchScopeLabel}`}
                               aria-expanded={searchSettingsOpen}
                               aria-controls={searchSettingsOpen ? searchSettingsId : undefined}
                               data-grid-tooltip="Search settings"
                               onClick={() => setSearchSettingsOpen((open) => !open)}
                             >
-                              <Ellipsis size={14} aria-hidden="true" />
+                              <span className="zb-grid__search-scope-label">
+                                In: {searchScopeLabel}
+                              </span>
+                              <ChevronDown size={12} aria-hidden="true" />
                             </button>
                           ) : null}
 
-                          {searchQuery.length > 0 ? (
-                            <button
-                              type="button"
-                              className="zb-grid__search-clear"
-                              aria-label="Clear Search"
-                              data-grid-tooltip="Clear Search"
-                              onClick={handleClearSearch}
-                            >
-                              <X size={14} aria-hidden="true" />
-                            </button>
-                          ) : null}
+                          <button
+                            type="button"
+                            className="zb-grid__search-clear"
+                            aria-label="Close Search"
+                            data-grid-tooltip="Close Search"
+                            onClick={handleCloseSearch}
+                          >
+                            <X size={14} aria-hidden="true" />
+                          </button>
                         </div>
 
                         {searchSettingsOpen && showSearchSettings && searchScope ? (
@@ -3733,23 +4247,12 @@ export function DataGrid<Row>({
                               <legend>Search in</legend>
 
                               {selectableSearchFields.map((field) => {
-                                const eligibleSelectedCount = selectableSearchFields.filter(
-                                  (candidate) =>
-                                    !candidate.disabled &&
-                                    searchScope.selected.includes(candidate.key),
-                                ).length;
-
-                                const preventsEmptySelection =
-                                  searchScope.zeroSelectedBehavior === "block" &&
-                                  searchScope.selected.includes(field.key) &&
-                                  eligibleSelectedCount <= 1;
-
                                 return (
                                   <label key={field.key} className="zb-grid__search-scope-option">
                                     <input
                                       type="checkbox"
                                       checked={searchScope.selected.includes(field.key)}
-                                      disabled={field.disabled || preventsEmptySelection}
+                                      disabled={field.disabled}
                                       onChange={(event) =>
                                         handleSearchScopeToggle(field.key, event.target.checked)
                                       }
@@ -3763,6 +4266,12 @@ export function DataGrid<Row>({
                                 );
                               })}
                             </fieldset>
+
+                            {searchScope.description ? (
+                              <div className="zb-grid__search-scope-description">
+                                {searchScope.description}
+                              </div>
+                            ) : null}
                           </div>
                         ) : null}
                       </div>
@@ -3775,7 +4284,19 @@ export function DataGrid<Row>({
                         aria-keyshortcuts="Control+F Meta+F"
                         data-grid-tooltip-shortcut="Ctrl/⌘+F"
                         data-grid-tooltip="Search"
-                        onClick={() => setSearchOpen(true)}
+                        onClick={(event) => {
+                          const keyboardActivation = event.detail === 0;
+
+                          shouldFocusSearchOnOpenRef.current = keyboardActivation;
+
+                          // Pointer-triggered expansion intentionally leaves the input unfocused.
+                          // Do not treat the removed Search trigger as lost responsive toolbar focus.
+                          if (!keyboardActivation) {
+                            lastToolbarFocusRef.current = null;
+                          }
+
+                          setSearchOpen(true);
+                        }}
                       >
                         <Search size={16} aria-hidden="true" />
                       </button>
@@ -3783,7 +4304,8 @@ export function DataGrid<Row>({
                   </div>
                 ) : null}
 
-                {(showFilterAction || showSortAction || showSearchAction) &&
+                {toolbarExpanded &&
+                (showFilterAction || showSortAction || showSearchAction) &&
                 (showFullScreenAction ||
                   viewSettings != null ||
                   showCriteriaAction ||
@@ -5254,12 +5776,89 @@ type GridToolbarTooltip = {
   trigger: HTMLElement;
   label: string;
   shortcut?: string;
+  summary?: DataGridSavedViewSummary;
 };
 
-function useGridToolbarTooltip(blocked: boolean) {
+function readGridToolbarTooltip(trigger: HTMLElement): GridToolbarTooltip | null {
+  const label = trigger.dataset.gridTooltip;
+
+  if (!label) return null;
+
+  const serializedSummary = trigger.dataset.gridViewSummary;
+
+  let summary: DataGridSavedViewSummary | undefined;
+
+  if (serializedSummary) {
+    try {
+      summary = JSON.parse(serializedSummary) as DataGridSavedViewSummary;
+    } catch {
+      // Fall back to the ordinary tooltip if summary data is unavailable.
+    }
+  }
+
+  return {
+    trigger,
+    label,
+    shortcut: trigger.dataset.gridTooltipShortcut,
+    summary,
+  };
+}
+
+function SavedViewSummaryContent({
+  label,
+  summary,
+  warning,
+}: {
+  label: string;
+  summary: DataGridSavedViewSummary;
+  warning?: string;
+}) {
+  const rows = [
+    ["Filters", summary.filters],
+    ["Sort", summary.sort],
+    ["Group", summary.group],
+    ["Columns", summary.columns],
+    ["Density", summary.density],
+  ] as const;
+
+  return (
+    <>
+      <div className="zb-grid__view-summary-header">
+        <div className="zb-grid__view-summary-title">{label}</div>
+        <div className="zb-grid__view-summary-description">{summary.description}</div>
+      </div>
+
+      <dl className="zb-grid__view-summary-details">
+        {rows.map(([name, value]) => (
+          <React.Fragment key={name}>
+            <dt>{name}</dt>
+            <dd>{value}</dd>
+          </React.Fragment>
+        ))}
+      </dl>
+
+      {warning ? <div className="zb-grid__view-summary-warning">{warning}</div> : null}
+    </>
+  );
+}
+
+function useGridToolbarTooltip(blocked: boolean, moreViewsOpen: boolean) {
   const tooltipId = React.useId();
 
   const [tooltip, setTooltip] = React.useState<GridToolbarTooltip | null>(null);
+
+  const isTriggerAllowed = React.useCallback(
+    (trigger: HTMLElement) => {
+      if (blocked) return false;
+
+      if (!moreViewsOpen) return true;
+
+      return Boolean(trigger.dataset.gridViewSummary);
+    },
+    [blocked, moreViewsOpen],
+  );
+
+  const tooltipBlocked = blocked || (tooltip !== null && !isTriggerAllowed(tooltip.trigger));
 
   const tooltipRef = React.useRef<HTMLDivElement>(null);
 
@@ -5320,17 +5919,11 @@ function useGridToolbarTooltip(blocked: boolean) {
     clearShowTimer();
     clearHideTimer();
 
-    if (blocked) return;
+    if (!isTriggerAllowed(trigger)) return;
 
-    const label = trigger.dataset.gridTooltip;
+    const nextTooltip = readGridToolbarTooltip(trigger);
 
-    if (!label) return;
-
-    const nextTooltip: GridToolbarTooltip = {
-      trigger,
-      label,
-      shortcut: trigger.dataset.gridTooltipShortcut,
-    };
+    if (!nextTooltip) return;
 
     if (immediate) {
       setTooltip(nextTooltip);
@@ -5342,19 +5935,19 @@ function useGridToolbarTooltip(blocked: boolean) {
     showTimerRef.current = setTimeout(() => {
       showTimerRef.current = null;
 
-      if (!trigger.isConnected || hoveredTriggerRef.current !== trigger) {
+      if (
+        !trigger.isConnected ||
+        hoveredTriggerRef.current !== trigger ||
+        !isTriggerAllowed(trigger)
+      ) {
         return;
       }
 
-      const currentLabel = trigger.dataset.gridTooltip;
+      const currentTooltip = readGridToolbarTooltip(trigger);
 
-      if (!currentLabel) return;
+      if (!currentTooltip) return;
 
-      setTooltip({
-        trigger,
-        label: currentLabel,
-        shortcut: trigger.dataset.gridTooltipShortcut,
-      });
+      setTooltip(currentTooltip);
     }, 500);
   };
 
@@ -5427,12 +6020,10 @@ function useGridToolbarTooltip(blocked: boolean) {
   };
 
   React.useEffect(() => {
-    if (blocked) {
-      hoveredTriggerRef.current = null;
-      focusedTriggerRef.current = null;
-      dismiss();
-    }
-  }, [blocked, dismiss]);
+    hoveredTriggerRef.current = null;
+    focusedTriggerRef.current = null;
+    dismiss();
+  }, [blocked, moreViewsOpen, dismiss]);
 
   React.useLayoutEffect(() => {
     if (!tooltip) return;
@@ -5447,20 +6038,19 @@ function useGridToolbarTooltip(blocked: boolean) {
         return;
       }
 
-      const label = trigger.dataset.gridTooltip;
-      const shortcut = trigger.dataset.gridTooltipShortcut;
+      const nextTooltip = readGridToolbarTooltip(trigger);
 
-      if (!label) {
+      if (!nextTooltip) {
         dismiss();
         return;
       }
 
-      if (label !== tooltip.label || shortcut !== tooltip.shortcut) {
-        setTooltip({
-          trigger,
-          label,
-          shortcut,
-        });
+      if (
+        nextTooltip.label !== tooltip.label ||
+        nextTooltip.shortcut !== tooltip.shortcut ||
+        JSON.stringify(nextTooltip.summary) !== JSON.stringify(tooltip.summary)
+      ) {
+        setTooltip(nextTooltip);
       }
     };
 
@@ -5481,7 +6071,11 @@ function useGridToolbarTooltip(blocked: boolean) {
 
     observer.observe(trigger, {
       attributes: true,
-      attributeFilter: ["data-grid-tooltip", "data-grid-tooltip-shortcut"],
+      attributeFilter: [
+        "data-grid-tooltip",
+        "data-grid-tooltip-shortcut",
+        "data-grid-view-summary",
+      ],
     });
 
     return () => {
@@ -5497,7 +6091,7 @@ function useGridToolbarTooltip(blocked: boolean) {
   }, [clearShowTimer, clearHideTimer]);
 
   React.useLayoutEffect(() => {
-    if (!tooltip || blocked) return;
+    if (!tooltip || tooltipBlocked) return;
 
     const trigger = tooltip.trigger;
     const element = tooltipRef.current;
@@ -5523,14 +6117,36 @@ function useGridToolbarTooltip(blocked: boolean) {
       const edge = 8;
       const gap = 4;
 
-      const preferredLeft = anchor.left + (anchor.width - bounds.width) / 2;
+      const preferLeftPlacement =
+        Boolean(tooltip.summary) && trigger.dataset.gridTooltipPlacement === "left";
 
-      const left = Math.max(edge, Math.min(preferredLeft, viewportWidth - bounds.width - edge));
+      const sideAnchor = preferLeftPlacement
+        ? (trigger.closest(".zb-grid__more-views-menu")?.getBoundingClientRect() ?? anchor)
+        : anchor;
+
+      const leftOfAnchor = sideAnchor.left - bounds.width - gap;
+      const rightOfAnchor = sideAnchor.right + gap;
 
       const below = anchor.bottom + gap;
       const above = anchor.top - bounds.height - gap;
 
-      const preferredTop = below + bounds.height <= viewportHeight - edge ? below : above;
+      let preferredLeft = tooltip.summary
+        ? anchor.left
+        : anchor.left + (anchor.width - bounds.width) / 2;
+
+      let preferredTop = below + bounds.height <= viewportHeight - edge ? below : above;
+
+      if (preferLeftPlacement) {
+        if (leftOfAnchor >= edge) {
+          preferredLeft = leftOfAnchor;
+          preferredTop = anchor.top;
+        } else if (rightOfAnchor + bounds.width <= viewportWidth - edge) {
+          preferredLeft = rightOfAnchor;
+          preferredTop = anchor.top;
+        }
+      }
+
+      const left = Math.max(edge, Math.min(preferredLeft, viewportWidth - bounds.width - edge));
 
       const top = Math.max(edge, Math.min(preferredTop, viewportHeight - bounds.height - edge));
 
@@ -5557,6 +6173,19 @@ function useGridToolbarTooltip(blocked: boolean) {
     );
 
     element.style.fontFamily = computed.fontFamily;
+
+    if (tooltip.summary) {
+      const summaryTokens = [
+        ["--zb-grid-summary-bg", "--zb-grid-surface", "#ffffff"],
+        ["--zb-grid-summary-fg", "--zb-grid-ink", "#0f172a"],
+        ["--zb-grid-summary-muted", "--zb-grid-muted", "#64748b"],
+        ["--zb-grid-summary-border", "--zb-grid-rule", "#e2e8f0"],
+      ] as const;
+
+      for (const [target, source, fallback] of summaryTokens) {
+        element.style.setProperty(target, computed.getPropertyValue(source).trim() || fallback);
+      }
+    }
 
     position();
 
@@ -5592,16 +6221,18 @@ function useGridToolbarTooltip(blocked: boolean) {
         trigger.removeAttribute("aria-describedby");
       }
     };
-  }, [tooltip, blocked, tooltipId, dismiss]);
+  }, [tooltip, tooltipBlocked, tooltipId, dismiss]);
 
   const content =
-    tooltip && !blocked && typeof document !== "undefined"
+    tooltip && !tooltipBlocked && typeof document !== "undefined"
       ? createPortal(
           <div
             ref={tooltipRef}
             id={tooltipId}
             role="tooltip"
-            className="zb-grid__tooltip"
+            className={
+              tooltip.summary ? "zb-grid__tooltip zb-grid__view-summary" : "zb-grid__tooltip"
+            }
             style={{ visibility: "hidden" }}
             onPointerEnter={clearHideTimer}
             onPointerLeave={() => {
@@ -5615,20 +6246,30 @@ function useGridToolbarTooltip(blocked: boolean) {
               scheduleHide();
             }}
           >
-            <span>{tooltip.label}</span>
-            {tooltip.shortcut ? (
+            {tooltip.summary ? (
+              <SavedViewSummaryContent
+                label={tooltip.label}
+                summary={tooltip.summary}
+                warning={tooltip.trigger.getAttribute("aria-description") ?? undefined}
+              />
+            ) : (
               <>
-                {" "}
-                <span className="zb-grid__tooltip-shortcut">{tooltip.shortcut}</span>
+                <span>{tooltip.label}</span>
+                {tooltip.shortcut ? (
+                  <>
+                    {" "}
+                    <span className="zb-grid__tooltip-shortcut">{tooltip.shortcut}</span>
+                  </>
+                ) : null}
               </>
-            ) : null}
+            )}
           </div>,
           document.body,
         )
       : null;
 
   return {
-    visible: tooltip !== null && !blocked,
+    visible: tooltip !== null && !tooltipBlocked,
     dismiss,
     handlePointerOver,
     handlePointerOut,

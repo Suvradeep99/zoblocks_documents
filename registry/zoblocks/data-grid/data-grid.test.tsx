@@ -10,6 +10,7 @@
  * cheapest to keep true.
  */
 
+import * as React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -2330,11 +2331,11 @@ describe("more saved views", () => {
     });
 
     expect(tablist).not.toContainElement(trigger);
-    expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+    expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
     expect(trigger).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("opens the menu and focuses the first enabled view", async () => {
+  it("opens the dialog without focusing the view search input on mouse activation", async () => {
     const user = userEvent.setup();
     renderMoreViews();
 
@@ -2342,16 +2343,64 @@ describe("more saved views", () => {
 
     await user.click(trigger);
 
-    const menu = screen.getByRole("menu", {
+    const dialog = screen.getByRole("dialog", {
+      name: "More views",
+    });
+
+    const input = within(dialog).getByRole("searchbox", {
+      name: "Search views",
+    });
+
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(trigger).toHaveAttribute("aria-controls", dialog.id);
+
+    expect(dialog).toHaveFocus();
+    expect(input).not.toHaveFocus();
+
+    await user.click(input);
+
+    expect(input).toHaveFocus();
+  });
+
+  it("opens the dialog and focuses the view search input on keyboard activation", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    const trigger = screen.getByRole("button", { name: "More" });
+
+    trigger.focus();
+
+    await user.keyboard("{Enter}");
+
+    const dialog = screen.getByRole("dialog", {
       name: "More views",
     });
 
     expect(trigger).toHaveAttribute("aria-expanded", "true");
-    expect(trigger).toHaveAttribute("aria-controls", menu.id);
+    expect(trigger).toHaveAttribute("aria-controls", dialog.id);
 
     expect(
-      within(menu).getByRole("menuitemradio", {
-        name: "Follow-ups",
+      within(dialog).getByRole("searchbox", {
+        name: "Search views",
+      }),
+    ).toHaveFocus();
+  });
+
+  it("opens More views and focuses its search input with ArrowDown", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    const trigger = screen.getByRole("button", { name: "More" });
+
+    trigger.focus();
+
+    await user.keyboard("{ArrowDown}");
+
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+    expect(
+      screen.getByRole("searchbox", {
+        name: "Search views",
       }),
     ).toHaveFocus();
   });
@@ -2364,11 +2413,11 @@ describe("more saved views", () => {
 
     await user.click(trigger);
 
-    await user.click(screen.getByRole("menuitemradio", { name: "Reviews" }));
+    await user.click(screen.getByRole("button", { name: "Reviews" }));
 
     expect(onSelectionChange).toHaveBeenCalledTimes(1);
     expect(onSelectionChange).toHaveBeenCalledWith("reviews");
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "More views" })).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
 
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
@@ -2383,27 +2432,43 @@ describe("more saved views", () => {
     trigger.focus();
     await user.keyboard("{ArrowDown}");
 
-    const first = screen.getByRole("menuitemradio", {
+    const searchInput = screen.getByRole("searchbox", {
+      name: "Search views",
+    });
+
+    const first = screen.getByRole("button", {
       name: "Follow-ups",
     });
 
-    const second = screen.getByRole("menuitemradio", {
+    const second = screen.getByRole("button", {
       name: "Reviews",
     });
 
+    expect(searchInput).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}");
     expect(first).toHaveFocus();
 
     await user.keyboard("{ArrowDown}");
     expect(second).toHaveFocus();
 
     await user.keyboard("{ArrowDown}");
+    expect(searchInput).toHaveFocus();
+
+    await user.keyboard("{ArrowUp}");
+    expect(second).toHaveFocus();
+
+    await user.keyboard("{Home}");
     expect(first).toHaveFocus();
 
     await user.keyboard("{End}");
     expect(second).toHaveFocus();
 
-    await user.keyboard("{Home}");
+    await user.keyboard("{ArrowUp}");
     expect(first).toHaveFocus();
+
+    await user.keyboard("{ArrowUp}");
+    expect(searchInput).toHaveFocus();
   });
 
   it("closes on Escape and restores trigger focus", async () => {
@@ -2415,7 +2480,7 @@ describe("more saved views", () => {
     await user.click(trigger);
     await user.keyboard("{Escape}");
 
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "More views" })).not.toBeInTheDocument();
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(trigger).toHaveFocus();
   });
@@ -2426,7 +2491,7 @@ describe("more saved views", () => {
 
     await user.click(screen.getByRole("button", { name: "More" }));
 
-    const restricted = screen.getByRole("menuitemradio", {
+    const restricted = screen.getByRole("button", {
       name: "Restricted",
     });
 
@@ -2445,7 +2510,7 @@ describe("more saved views", () => {
 
     await user.click(document.body);
 
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "More views" })).not.toBeInTheDocument();
   });
 
   it("renders the loading state", async () => {
@@ -2455,7 +2520,11 @@ describe("more saved views", () => {
     await user.click(screen.getByRole("button", { name: "More" }));
 
     expect(screen.getByText("Loading views…")).toBeInTheDocument();
-    expect(screen.queryByRole("menuitemradio")).not.toBeInTheDocument();
+    expect(
+      screen
+        .getByRole("dialog", { name: "More views" })
+        .querySelector("[data-grid-more-view-option]"),
+    ).not.toBeInTheDocument();
   });
 
   it("renders the empty state", async () => {
@@ -2474,7 +2543,692 @@ describe("more saved views", () => {
     await user.click(screen.getByRole("button", { name: "More" }));
 
     expect(screen.getByText("Unable to load views.")).toBeInTheDocument();
-    expect(screen.queryByRole("menuitemradio")).not.toBeInTheDocument();
+    expect(
+      screen
+        .getByRole("dialog", { name: "More views" })
+        .querySelector("[data-grid-more-view-option]"),
+    ).not.toBeInTheDocument();
+  });
+  it("renders the custom views heading and count", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    const group = screen.getByRole("group", {
+      name: "Custom views",
+    });
+
+    expect(within(group).getByText("Custom views")).toBeInTheDocument();
+    expect(within(group).getByText("3")).toBeInTheDocument();
+    expect(within(group).getAllByRole("button")).toHaveLength(3);
+  });
+
+  it("filters custom views by a case-insensitive search query", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    await user.type(screen.getByRole("searchbox", { name: "Search views" }), "REV");
+
+    const group = screen.getByRole("group", {
+      name: "Custom views",
+    });
+
+    expect(within(group).getByRole("button", { name: "Reviews" })).toBeInTheDocument();
+
+    expect(within(group).queryByRole("button", { name: "Follow-ups" })).not.toBeInTheDocument();
+
+    expect(within(group).getByText("1")).toBeInTheDocument();
+  });
+
+  it("ignores surrounding whitespace in the view search query", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    await user.type(screen.getByRole("searchbox", { name: "Search views" }), "  reviews  ");
+
+    const group = screen.getByRole("group", {
+      name: "Custom views",
+    });
+
+    expect(within(group).getAllByRole("button")).toHaveLength(1);
+
+    expect(within(group).getByRole("button", { name: "Reviews" })).toBeInTheDocument();
+  });
+
+  it("renders an empty search result without removing the search input", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    const input = screen.getByRole("searchbox", {
+      name: "Search views",
+    });
+
+    await user.type(input, "nonexistent view");
+
+    expect(screen.getByText("No matching views")).toBeInTheDocument();
+    expect(input).toHaveFocus();
+
+    expect(
+      screen
+        .getByRole("dialog", { name: "More views" })
+        .querySelector("[data-grid-more-view-option]"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("clears the view search and restores all custom views", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    const input = screen.getByRole("searchbox", {
+      name: "Search views",
+    });
+
+    await user.type(input, "reviews");
+
+    await user.click(screen.getByRole("button", { name: "Clear view search" }));
+
+    expect(input).toHaveValue("");
+    expect(input).toHaveFocus();
+
+    expect(
+      within(screen.getByRole("group", { name: "Custom views" })).getAllByRole("button"),
+    ).toHaveLength(3);
+  });
+
+  it("resets the view search when the dialog is reopened", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    const trigger = screen.getByRole("button", { name: "More" });
+
+    await user.click(trigger);
+
+    await user.type(screen.getByRole("searchbox", { name: "Search views" }), "reviews");
+
+    await user.keyboard("{Escape}");
+    await user.click(trigger);
+
+    const input = screen.getByRole("searchbox", {
+      name: "Search views",
+    });
+
+    expect(input).toHaveValue("");
+    expect(input).not.toHaveFocus();
+
+    expect(
+      screen.getByRole("dialog", {
+        name: "More views",
+      }),
+    ).toHaveFocus();
+
+    expect(
+      within(screen.getByRole("group", { name: "Custom views" })).getAllByRole("button"),
+    ).toHaveLength(3);
+  });
+  it("promotes the selected custom view without replacing standard tabs", () => {
+    renderMoreViews({ selectedKey: "reviews" });
+
+    const tablist = screen.getByRole("tablist", {
+      name: "Saved views",
+    });
+
+    const tabs = within(tablist).getAllByRole("tab");
+
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "Overview",
+      "Patients",
+      "Appointments",
+      "Reviews",
+    ]);
+
+    expect(within(tablist).getByRole("tab", { name: "Reviews" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
+  it("retains the selected custom view inside More with a checkmark", async () => {
+    const user = userEvent.setup();
+    renderMoreViews({ selectedKey: "reviews" });
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    const group = screen.getByRole("group", {
+      name: "Custom views",
+    });
+
+    const selected = within(group).getByRole("button", {
+      name: "Reviews",
+    });
+
+    const unselected = within(group).getByRole("button", {
+      name: "Follow-ups",
+    });
+
+    expect(selected).toHaveAttribute("aria-pressed", "true");
+    expect(unselected).toHaveAttribute("aria-pressed", "false");
+
+    expect(selected.querySelector(".zb-grid__more-views-check")).toBeInTheDocument();
+
+    expect(unselected.querySelector(".zb-grid__more-views-check")).not.toBeInTheDocument();
+
+    expect(within(group).getAllByRole("button")).toHaveLength(3);
+  });
+
+  it("replaces the promoted custom tab when the host selects another view", () => {
+    const onSelectionChange = vi.fn();
+
+    const { rerender } = renderMoreViews({
+      selectedKey: "reviews",
+      onSelectionChange,
+    });
+
+    rerender(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          moreItems,
+          selectedKey: "follow-ups",
+          onSelectionChange,
+        }}
+      />,
+    );
+
+    const tablist = screen.getByRole("tablist", {
+      name: "Saved views",
+    });
+
+    expect(within(tablist).queryByRole("tab", { name: "Reviews" })).not.toBeInTheDocument();
+
+    expect(within(tablist).getByRole("tab", { name: "Follow-ups" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    expect(within(tablist).getAllByRole("tab")).toHaveLength(4);
+  });
+
+  it("removes the promoted custom tab when a standard view is selected", () => {
+    const onSelectionChange = vi.fn();
+
+    const { rerender } = renderMoreViews({
+      selectedKey: "reviews",
+      onSelectionChange,
+    });
+
+    rerender(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          moreItems,
+          selectedKey: "patients",
+          onSelectionChange,
+        }}
+      />,
+    );
+
+    const tablist = screen.getByRole("tablist", {
+      name: "Saved views",
+    });
+
+    expect(within(tablist).getAllByRole("tab")).toHaveLength(3);
+
+    expect(within(tablist).queryByRole("tab", { name: "Reviews" })).not.toBeInTheDocument();
+
+    expect(within(tablist).getByRole("tab", { name: "Patients" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
+  it("navigates only matching enabled views after searching", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    const input = screen.getByRole("searchbox", {
+      name: "Search views",
+    });
+
+    await user.type(input, "reviews");
+    await user.keyboard("{ArrowDown}");
+
+    expect(screen.getByRole("button", { name: "Reviews" })).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}");
+
+    expect(input).toHaveFocus();
+  });
+
+  it("preserves normal text editing keys in the view search input", async () => {
+    const user = userEvent.setup();
+    renderMoreViews();
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    const input = screen.getByRole("searchbox", {
+      name: "Search views",
+    });
+
+    await user.type(input, "reviews");
+
+    await user.keyboard("{Home}");
+    expect(input).toHaveFocus();
+
+    await user.keyboard("{End}");
+    expect(input).toHaveFocus();
+
+    await user.keyboard("{ArrowLeft}");
+    expect(input).toHaveFocus();
+
+    await user.keyboard("{ArrowRight}");
+    expect(input).toHaveFocus();
+
+    expect(input).toHaveValue("reviews");
+  });
+
+  it("requests selection of a matching view through keyboard activation", async () => {
+    const user = userEvent.setup();
+    const { onSelectionChange } = renderMoreViews();
+
+    const trigger = screen.getByRole("button", { name: "More" });
+
+    await user.click(trigger);
+
+    await user.type(screen.getByRole("searchbox", { name: "Search views" }), "reviews");
+
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{Enter}");
+
+    expect(onSelectionChange).toHaveBeenCalledTimes(1);
+    expect(onSelectionChange).toHaveBeenCalledWith("reviews");
+
+    expect(screen.queryByRole("dialog", { name: "More views" })).not.toBeInTheDocument();
+
+    expect(trigger).toHaveFocus();
+  });
+});
+
+describe("custom saved view actions", () => {
+  const items = [
+    { key: "overview", label: "Overview" },
+    { key: "patients", label: "Patients" },
+    { key: "appointments", label: "Appointments" },
+  ];
+
+  const moreItems = [
+    { key: "follow-ups", label: "Follow-ups" },
+    { key: "reviews", label: "Reviews" },
+    { key: "restricted", label: "Restricted", disabled: true },
+  ];
+
+  function renderCustomViewActions(
+    overrides: Partial<NonNullable<React.ComponentProps<typeof DataGrid>["savedViews"]>> = {},
+  ) {
+    const onSelectionChange = vi.fn();
+    const onRename = vi.fn();
+    const onDuplicate = vi.fn();
+    const onDelete = vi.fn();
+
+    const result = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        savedViews={{
+          items,
+          moreItems,
+          selectedKey: "overview",
+          onSelectionChange,
+          customViewActions: {
+            onRename,
+            onDuplicate,
+            onDelete,
+          },
+          ...overrides,
+        }}
+      />,
+    );
+
+    return {
+      ...result,
+      onSelectionChange,
+      onRename,
+      onDuplicate,
+      onDelete,
+    };
+  }
+
+  async function openMoreViews(user: ReturnType<typeof userEvent.setup>) {
+    const trigger = screen.getByRole("button", { name: "More" });
+
+    await user.click(trigger);
+
+    return screen.getByRole("dialog", { name: "More views" });
+  }
+
+  async function openViewActions(user: ReturnType<typeof userEvent.setup>, label = "Follow-ups") {
+    const trigger = screen.getByRole("button", {
+      name: `Actions for ${label}`,
+    });
+
+    await user.click(trigger);
+
+    const menu = screen.getByRole("menu", {
+      name: "Custom view actions",
+    });
+
+    return { trigger, menu };
+  }
+
+  it("does not render custom view action triggers without configuration", async () => {
+    const user = userEvent.setup();
+
+    renderCustomViewActions({
+      customViewActions: undefined,
+    });
+
+    const dialog = await openMoreViews(user);
+
+    expect(
+      within(dialog).queryByRole("button", {
+        name: /^Actions for /,
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders action triggers for custom views but not standard views", async () => {
+    const user = userEvent.setup();
+
+    renderCustomViewActions();
+
+    const dialog = await openMoreViews(user);
+
+    expect(
+      within(dialog).getByRole("button", {
+        name: "Actions for Follow-ups",
+      }),
+    ).toBeInTheDocument();
+
+    expect(
+      within(dialog).getByRole("button", {
+        name: "Actions for Reviews",
+      }),
+    ).toBeInTheDocument();
+
+    for (const view of items) {
+      expect(
+        screen.queryByRole("button", {
+          name: `Actions for ${view.label}`,
+        }),
+      ).not.toBeInTheDocument();
+    }
+  });
+
+  it("does not expose actions for disabled custom views", async () => {
+    const user = userEvent.setup();
+
+    renderCustomViewActions();
+
+    const dialog = await openMoreViews(user);
+
+    expect(
+      within(dialog).getByRole("button", {
+        name: "Restricted",
+      }),
+    ).toBeDisabled();
+
+    expect(
+      within(dialog).queryByRole("button", {
+        name: "Actions for Restricted",
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("opens custom view actions without selecting the view", async () => {
+    const user = userEvent.setup();
+
+    const { onSelectionChange } = renderCustomViewActions();
+
+    await openMoreViews(user);
+
+    const { trigger, menu } = await openViewActions(user);
+
+    expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(trigger).toHaveAttribute("aria-controls", menu.id);
+
+    expect(within(menu).getByRole("menuitem", { name: "Rename" })).toHaveFocus();
+
+    expect(onSelectionChange).not.toHaveBeenCalled();
+
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("requests renaming the correct custom view through the host", async () => {
+    const user = userEvent.setup();
+
+    const { onRename, onDuplicate, onDelete, onSelectionChange } = renderCustomViewActions();
+
+    await openMoreViews(user);
+
+    const { menu } = await openViewActions(user);
+
+    await user.click(within(menu).getByRole("menuitem", { name: "Rename" }));
+
+    expect(onRename).toHaveBeenCalledTimes(1);
+    expect(onRename).toHaveBeenCalledWith("follow-ups");
+
+    expect(onDuplicate).not.toHaveBeenCalled();
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+
+    expect(screen.queryByRole("menu", { name: "Custom view actions" })).not.toBeInTheDocument();
+
+    expect(screen.queryByRole("dialog", { name: "More views" })).not.toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "More" })).toHaveFocus();
+  });
+
+  it("requests duplicating the correct custom view through the host", async () => {
+    const user = userEvent.setup();
+
+    const { onRename, onDuplicate, onDelete, onSelectionChange } = renderCustomViewActions();
+
+    await openMoreViews(user);
+
+    const { menu } = await openViewActions(user, "Reviews");
+
+    await user.click(within(menu).getByRole("menuitem", { name: "Duplicate" }));
+
+    expect(onDuplicate).toHaveBeenCalledTimes(1);
+    expect(onDuplicate).toHaveBeenCalledWith("reviews");
+
+    expect(onRename).not.toHaveBeenCalled();
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+
+    expect(screen.queryByRole("dialog", { name: "More views" })).not.toBeInTheDocument();
+  });
+
+  it("requests deleting the correct custom view through the host", async () => {
+    const user = userEvent.setup();
+
+    const { onRename, onDuplicate, onDelete, onSelectionChange } = renderCustomViewActions();
+
+    await openMoreViews(user);
+
+    const { menu } = await openViewActions(user);
+
+    await user.click(within(menu).getByRole("menuitem", { name: "Delete" }));
+
+    expect(onDelete).toHaveBeenCalledTimes(1);
+    expect(onDelete).toHaveBeenCalledWith("follow-ups");
+
+    expect(onRename).not.toHaveBeenCalled();
+    expect(onDuplicate).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+
+    expect(screen.queryByRole("dialog", { name: "More views" })).not.toBeInTheDocument();
+  });
+
+  it("renders only the custom view actions configured by the host", async () => {
+    const user = userEvent.setup();
+    const onDuplicate = vi.fn();
+
+    renderCustomViewActions({
+      customViewActions: {
+        onDuplicate,
+      },
+    });
+
+    await openMoreViews(user);
+
+    const { menu } = await openViewActions(user);
+
+    expect(within(menu).getAllByRole("menuitem")).toHaveLength(1);
+
+    expect(within(menu).getByRole("menuitem", { name: "Duplicate" })).toBeInTheDocument();
+
+    expect(within(menu).queryByRole("menuitem", { name: "Rename" })).not.toBeInTheDocument();
+
+    expect(within(menu).queryByRole("menuitem", { name: "Delete" })).not.toBeInTheDocument();
+  });
+
+  it("supports keyboard navigation through custom view actions", async () => {
+    const user = userEvent.setup();
+
+    renderCustomViewActions();
+
+    await openMoreViews(user);
+
+    const trigger = screen.getByRole("button", {
+      name: "Actions for Follow-ups",
+    });
+
+    trigger.focus();
+
+    await user.keyboard("{Enter}");
+
+    const menu = screen.getByRole("menu", {
+      name: "Custom view actions",
+    });
+
+    const rename = within(menu).getByRole("menuitem", {
+      name: "Rename",
+    });
+
+    const duplicate = within(menu).getByRole("menuitem", {
+      name: "Duplicate",
+    });
+
+    const deleteAction = within(menu).getByRole("menuitem", {
+      name: "Delete",
+    });
+
+    expect(rename).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}");
+    expect(duplicate).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}");
+    expect(deleteAction).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}");
+    expect(rename).toHaveFocus();
+
+    await user.keyboard("{ArrowUp}");
+    expect(deleteAction).toHaveFocus();
+
+    await user.keyboard("{Home}");
+    expect(rename).toHaveFocus();
+
+    await user.keyboard("{End}");
+    expect(deleteAction).toHaveFocus();
+  });
+
+  it("closes custom view actions on Escape before closing More views", async () => {
+    const user = userEvent.setup();
+
+    renderCustomViewActions();
+
+    await openMoreViews(user);
+
+    const { trigger } = await openViewActions(user);
+
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("menu", { name: "Custom view actions" })).not.toBeInTheDocument();
+
+    expect(screen.getByRole("dialog", { name: "More views" })).toBeInTheDocument();
+
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("dialog", { name: "More views" })).not.toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "More" })).toHaveFocus();
+  });
+
+  it("dismisses custom view actions when clicking outside the submenu", async () => {
+    const user = userEvent.setup();
+
+    const { onSelectionChange } = renderCustomViewActions();
+
+    const dialog = await openMoreViews(user);
+
+    await openViewActions(user);
+
+    const search = within(dialog).getByRole("searchbox", {
+      name: "Search views",
+    });
+
+    await user.click(search);
+
+    expect(screen.queryByRole("menu", { name: "Custom view actions" })).not.toBeInTheDocument();
+
+    expect(dialog).toBeInTheDocument();
+    expect(search).toHaveFocus();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("switches the custom view action target without selecting either view", async () => {
+    const user = userEvent.setup();
+
+    const { onRename, onSelectionChange } = renderCustomViewActions();
+
+    await openMoreViews(user);
+
+    const { trigger: firstTrigger } = await openViewActions(user);
+
+    const { trigger: secondTrigger, menu } = await openViewActions(user, "Reviews");
+
+    expect(firstTrigger).toHaveAttribute("aria-expanded", "false");
+    expect(secondTrigger).toHaveAttribute("aria-expanded", "true");
+
+    expect(screen.getAllByRole("menu", { name: "Custom view actions" })).toHaveLength(1);
+
+    await user.click(within(menu).getByRole("menuitem", { name: "Rename" }));
+
+    expect(onRename).toHaveBeenCalledTimes(1);
+    expect(onRename).toHaveBeenCalledWith("reviews");
+
+    expect(onSelectionChange).not.toHaveBeenCalled();
   });
 });
 
@@ -3382,14 +4136,98 @@ describe("built-in search", () => {
     expect(screen.queryByRole("textbox", { name: "Search records" })).not.toBeInTheDocument();
   });
 
-  it("opens search and focuses the input", () => {
+  it("opens search and focuses the input on keyboard activation", async () => {
+    const user = userEvent.setup();
+
     render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch()} />);
 
-    const input = openSearch();
+    const trigger = screen.getByRole("button", { name: "Search" });
+
+    act(() => {
+      trigger.focus();
+    });
+
+    await user.keyboard("{Enter}");
+
+    const input = screen.getByRole("textbox", {
+      name: "Search records",
+    });
 
     expect(input).toBeInTheDocument();
     expect(input).toHaveFocus();
     expect(input).toHaveAttribute("placeholder", "Search records...");
+  });
+
+  it("opens search without focusing the input on mouse activation", async () => {
+    const user = userEvent.setup();
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch()} />);
+
+    await user.click(screen.getByRole("button", { name: "Search" }));
+
+    const input = screen.getByRole("textbox", {
+      name: "Search records",
+    });
+
+    expect(input).toBeInTheDocument();
+    expect(input).not.toHaveFocus();
+
+    await user.click(input);
+
+    expect(input).toHaveFocus();
+  });
+
+  it("shows the Close Search button immediately after expansion", () => {
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch()} />);
+
+    const input = openSearch();
+
+    expect(input).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Close Search" })).toBeInTheDocument();
+  });
+
+  it("closes an empty search and restores focus to the search trigger", () => {
+    const onClear = vi.fn();
+
+    render(<DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch({ onClear })} />);
+
+    const input = openSearch();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close Search" }));
+
+    expect(input).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Close Search" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Search" })).toHaveFocus();
+    expect(onClear).not.toHaveBeenCalled();
+  });
+
+  it("cancels a scheduled search when closed before debounce", async () => {
+    vi.useFakeTimers();
+
+    const onSearch = vi.fn(() => ({ total: 6 }));
+    const onClear = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch({ onSearch, onClear })}
+      />,
+    );
+
+    const input = openSearch();
+
+    fireEvent.change(input, { target: { value: "test" } });
+
+    await advanceSearchTime(150);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close Search" }));
+
+    await advanceSearchTime(500);
+
+    expect(onSearch).not.toHaveBeenCalled();
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(input).not.toBeInTheDocument();
   });
 
   it("supports a custom search label and placeholder", () => {
@@ -3505,7 +4343,7 @@ describe("built-in search", () => {
     expect(secondRequest.signal.aborted).toBe(false);
   });
 
-  it("clears the query, aborts the request and restores host data", async () => {
+  it("closes search, aborts the request and restores host data", async () => {
     vi.useFakeTimers();
 
     const onClear = vi.fn();
@@ -3530,12 +4368,16 @@ describe("built-in search", () => {
 
     const request = onSearch.mock.calls[0]![0];
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear Search" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close Search" }));
 
     expect(request.signal.aborted).toBe(true);
     expect(onClear).toHaveBeenCalledTimes(1);
-    expect(input).toHaveValue("");
-    expect(input).toHaveFocus();
+    expect(input).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Search" })).toHaveFocus();
+
+    const reopenedInput = openSearch();
+
+    expect(reopenedInput).toHaveValue("");
   });
 
   it("clears an active query before closing search with Escape", () => {
@@ -3560,7 +4402,7 @@ describe("built-in search", () => {
     expect(screen.getByRole("button", { name: "Search" })).toHaveFocus();
   });
 
-  it("collapses an empty search when clicking outside", () => {
+  it("keeps an empty search expanded when clicking outside", () => {
     render(
       <>
         <button type="button">Outside</button>
@@ -3569,13 +4411,14 @@ describe("built-in search", () => {
       </>,
     );
 
-    openSearch();
+    const input = openSearch();
 
     fireEvent.pointerDown(screen.getByRole("button", { name: "Outside" }));
 
-    expect(screen.queryByRole("textbox", { name: "Search records" })).not.toBeInTheDocument();
-
-    expect(screen.getByRole("button", { name: "Search" })).toBeInTheDocument();
+    expect(input).toBeInTheDocument();
+    expect(input).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Close Search" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Search" })).not.toBeInTheDocument();
   });
 
   it("preserves an active query when clicking outside", () => {
@@ -3670,6 +4513,268 @@ describe("built-in search scope", () => {
     expect(within(scope).getByRole("checkbox", { name: "Risk (unavailable)" })).toBeDisabled();
   });
 
+  it("dismisses only search settings when clicking outside", () => {
+    render(
+      <>
+        <button type="button">Outside</button>
+
+        <DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch(createScope())} />
+      </>,
+    );
+
+    const input = openSearch();
+
+    openSettings();
+
+    expect(screen.getByRole("group", { name: "Search in" })).toBeInTheDocument();
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Outside" }));
+
+    expect(screen.queryByRole("group", { name: "Search in" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Search settings" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(input).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Close Search" })).toBeInTheDocument();
+  });
+
+  it("dismisses search settings when clicking the search input", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch(createScope())} />,
+    );
+
+    const input = openSearch();
+
+    openSettings();
+
+    expect(screen.getByRole("group", { name: "Search in" })).toBeInTheDocument();
+
+    await user.click(input);
+
+    expect(screen.queryByRole("group", { name: "Search in" })).not.toBeInTheDocument();
+    expect(input).toBeInTheDocument();
+    expect(input).toHaveFocus();
+  });
+
+  it("keeps search settings open when interacting with scope checkboxes", async () => {
+    const user = userEvent.setup();
+    const onSelectionChange = vi.fn();
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch(createScope({ onSelectionChange }))}
+      />,
+    );
+
+    const input = openSearch();
+
+    openSettings();
+
+    const scope = screen.getByRole("group", { name: "Search in" });
+
+    await user.click(within(scope).getByRole("checkbox", { name: "Program" }));
+
+    expect(onSelectionChange).toHaveBeenCalledWith(["name", "mrn", "program"]);
+    expect(scope).toBeInTheDocument();
+    expect(input).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Search settings" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  });
+
+  it("closes search settings when the expanded search is closed", () => {
+    render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch(createScope())} />,
+    );
+
+    const input = openSearch();
+
+    openSettings();
+
+    expect(screen.getByRole("group", { name: "Search in" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close Search" }));
+
+    expect(screen.queryByRole("group", { name: "Search in" })).not.toBeInTheDocument();
+    expect(input).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Search" })).toHaveFocus();
+
+    openSearch();
+
+    expect(screen.queryByRole("group", { name: "Search in" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Search settings" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+
+  it("updates the search scope label as the selected fields change", () => {
+    function ScopedSearchGrid() {
+      const [selected, setSelected] = React.useState<readonly string[]>(["client"]);
+
+      const scope = createScope({
+        fields: [
+          {
+            key: "client",
+            label: "Client name and MRN",
+            shortLabel: "Client",
+          },
+          {
+            key: "provider",
+            label: "Assigned provider",
+            shortLabel: "Provider",
+          },
+        ],
+        selected,
+        zeroSelectedBehavior: "block",
+        onSelectionChange: setSelected,
+      });
+
+      return <DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch(scope)} />;
+    }
+
+    render(<ScopedSearchGrid />);
+
+    openSearch();
+
+    const trigger = screen.getByRole("button", {
+      name: "Search settings",
+    });
+
+    expect(trigger).toHaveTextContent("In: Client");
+
+    openSettings();
+
+    const client = screen.getByRole("checkbox", {
+      name: "Client name and MRN",
+    });
+
+    const provider = screen.getByRole("checkbox", {
+      name: "Assigned provider",
+    });
+
+    expect(client).toBeChecked();
+    expect(client).toBeEnabled();
+
+    fireEvent.click(client);
+
+    expect(client).toBeChecked();
+    expect(trigger).toHaveTextContent("In: Client");
+    expect(provider).not.toBeChecked();
+
+    fireEvent.click(provider);
+
+    expect(client).toBeChecked();
+    expect(provider).toBeChecked();
+    expect(client).toBeEnabled();
+    expect(provider).toBeEnabled();
+    expect(trigger).toHaveTextContent("In: 2 fields");
+
+    fireEvent.click(client);
+
+    expect(client).not.toBeChecked();
+    expect(provider).toBeChecked();
+    expect(provider).toBeEnabled();
+
+    fireEvent.click(provider);
+
+    expect(provider).toBeChecked();
+    expect(trigger).toHaveTextContent("In: Provider");
+    expect(trigger).toHaveTextContent("In: Provider");
+
+    fireEvent.click(client);
+
+    expect(trigger).toHaveTextContent("In: 2 fields");
+
+    fireEvent.click(provider);
+
+    expect(client).toBeChecked();
+    expect(client).toBeEnabled();
+
+    fireEvent.click(client);
+
+    expect(client).toBeChecked();
+    expect(trigger).toHaveTextContent("In: Client");
+    expect(provider).not.toBeChecked();
+    expect(trigger).toHaveTextContent("In: Client");
+  });
+
+  it("falls back to the field label when no short label is provided", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch(
+          createScope({
+            selected: ["name"],
+          }),
+        )}
+      />,
+    );
+
+    openSearch();
+
+    expect(screen.getByRole("button", { name: "Search settings" })).toHaveTextContent("In: Name");
+  });
+
+  it("excludes unavailable fields from the search scope label", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch(
+          createScope({
+            selected: ["name", "risk"],
+          }),
+        )}
+      />,
+    );
+
+    openSearch();
+
+    expect(screen.getByRole("button", { name: "Search settings" })).toHaveTextContent("In: Name");
+  });
+
+  it("renders the configured search scope description", () => {
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        search={createSearch(
+          createScope({
+            description: "Restricted values are never searched.",
+          }),
+        )}
+      />,
+    );
+
+    openSearch();
+
+    expect(screen.queryByText("Restricted values are never searched.")).not.toBeInTheDocument();
+
+    openSettings();
+
+    expect(screen.getByText("Restricted values are never searched.")).toBeInTheDocument();
+  });
+
+  it("exposes the current search scope through the accessible description", () => {
+    render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} search={createSearch(createScope())} />,
+    );
+
+    openSearch();
+
+    expect(screen.getByRole("button", { name: "Search settings" })).toHaveAccessibleDescription(
+      "In: 2 fields",
+    );
+  });
+
   it("does not expose search settings when only one eligible field exists", () => {
     render(
       <DataGrid
@@ -3735,7 +4840,11 @@ describe("built-in search scope", () => {
     const name = screen.getByRole("checkbox", { name: "Name" });
 
     expect(name).toBeChecked();
-    expect(name).toBeDisabled();
+    expect(name).toBeEnabled();
+
+    fireEvent.click(name);
+
+    expect(name).toBeChecked();
     expect(onSelectionChange).not.toHaveBeenCalled();
   });
 
@@ -4384,7 +5493,7 @@ describe("built-in search request lifecycle", () => {
     expect(screen.getByRole("grid")).not.toHaveAttribute("aria-busy", "true");
   });
 
-  it("ignores a response that arrives after clearing search", async () => {
+  it("ignores a response that arrives after closing search", async () => {
     vi.useFakeTimers();
 
     const pending = deferredSearch();
@@ -4408,7 +5517,7 @@ describe("built-in search request lifecycle", () => {
 
     await advanceSearchTime(300);
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear Search" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close Search" }));
 
     await act(async () => {
       pending.resolve({ total: 99 });
@@ -4416,11 +5525,13 @@ describe("built-in search request lifecycle", () => {
 
     expect(onSearch.mock.calls[0]![0].signal.aborted).toBe(true);
     expect(onClear).toHaveBeenCalledTimes(1);
-    expect(input).toHaveValue("");
+    expect(input).not.toBeInTheDocument();
 
     expect(screen.queryByText("99 matching clients found.")).not.toBeInTheDocument();
 
     expect(screen.getByRole("grid")).not.toHaveAttribute("aria-busy", "true");
+
+    expect(screen.getByRole("button", { name: "Search" })).toHaveFocus();
   });
 
   it("cancels an active request when search permissions change", async () => {
@@ -6025,7 +7136,62 @@ describe("built-in toolbar collapse", () => {
     ).toBeInTheDocument();
   });
 
-  it("hides the closed Search action while collapsed", async () => {
+  it("retains Search, View settings and criteria controls while collapsed", async () => {
+    const user = userEvent.setup();
+
+    const { container } = render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        collapsibleToolbar
+        filter={{ open: false, onOpen: vi.fn() }}
+        sortAction={{ open: false, onOpen: vi.fn() }}
+        search={{
+          onSearch: vi.fn(() => ({ total: 0 })),
+          onClear: vi.fn(),
+        }}
+        fullScreen
+        viewSettings={{ onDensityChange: vi.fn() }}
+        criteria={<div>Applied criteria</div>}
+        criteriaVisibility={{
+          visible: true,
+          onVisibilityChange: vi.fn(),
+        }}
+      />,
+    );
+
+    const toolbar = within(container.querySelector<HTMLElement>(".zb-grid__toolbar-main")!);
+
+    await user.click(getCollapseTrigger());
+
+    expect(getExpandTrigger()).toBeInTheDocument();
+
+    expect(container.querySelectorAll(".zb-grid__toolbar-divider")).toHaveLength(0);
+
+    expect(toolbar.getByRole("button", { name: "Search" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "View settings" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Hide criteria" })).toBeInTheDocument();
+
+    expect(toolbar.queryByRole("button", { name: "Filter" })).not.toBeInTheDocument();
+
+    expect(toolbar.queryByRole("button", { name: "Sort" })).not.toBeInTheDocument();
+
+    expect(toolbar.queryByRole("button", { name: "Full screen" })).not.toBeInTheDocument();
+
+    await user.click(getExpandTrigger());
+
+    expect(container.querySelectorAll(".zb-grid__toolbar-divider")).toHaveLength(1);
+
+    expect(toolbar.getByRole("button", { name: "Filter" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Sort" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Full screen" })).toBeInTheDocument();
+  });
+
+  it("keeps the closed Search action visible while collapsed", async () => {
     const user = userEvent.setup();
 
     render(
@@ -6044,7 +7210,7 @@ describe("built-in toolbar collapse", () => {
 
     await user.click(getCollapseTrigger());
 
-    expect(screen.queryByRole("button", { name: "Search" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Search" })).toBeInTheDocument();
 
     await user.click(getExpandTrigger());
 
@@ -6100,6 +7266,14 @@ describe("built-in toolbar collapse", () => {
 
     expect(container.querySelector("[data-zb-grid]")).toHaveClass("zb-grid--fullscreen");
 
+    expect(screen.queryByRole("button", { name: "Exit full screen" })).not.toBeInTheDocument();
+
+    expect(screen.queryByRole("button", { name: "Full screen" })).not.toBeInTheDocument();
+
+    await user.click(getExpandTrigger());
+
+    expect(container.querySelector("[data-zb-grid]")).toHaveClass("zb-grid--fullscreen");
+
     const exit = screen.getByRole("button", {
       name: "Exit full screen",
     });
@@ -6109,6 +7283,30 @@ describe("built-in toolbar collapse", () => {
     await user.click(exit);
 
     expect(container.querySelector("[data-zb-grid]")).not.toHaveClass("zb-grid--fullscreen");
+
+    expect(screen.getByRole("button", { name: "Full screen" })).toBeInTheDocument();
+  });
+
+  it("exits full screen with Escape while the toolbar is collapsed", async () => {
+    const user = userEvent.setup();
+
+    const { container } = render(
+      <DataGrid {...base} coverage={CASELOAD_COVERAGE} collapsibleToolbar fullScreen />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Full screen" }));
+
+    await user.click(getCollapseTrigger());
+
+    expect(container.querySelector("[data-zb-grid]")).toHaveClass("zb-grid--fullscreen");
+
+    expect(screen.queryByRole("button", { name: "Exit full screen" })).not.toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+
+    expect(container.querySelector("[data-zb-grid]")).not.toHaveClass("zb-grid--fullscreen");
+
+    expect(getExpandTrigger()).toBeInTheDocument();
 
     expect(screen.queryByRole("button", { name: "Full screen" })).not.toBeInTheDocument();
   });
@@ -6671,6 +7869,300 @@ describe("responsive toolbar", () => {
     expect(screen.queryByRole("button", { name: /^More$/ })).not.toBeInTheDocument();
 
     expect(props.savedViews.onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("retains the selected custom view when standard views overflow", () => {
+    const harness = createResponsiveHarness(1280);
+    const props = createResponsiveProps();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          moreItems: [
+            { key: "reviews", label: "Reviews" },
+            { key: "follow-ups", label: "Follow-ups" },
+          ],
+          selectedKey: "reviews",
+        }}
+      />,
+    );
+
+    expect(screen.getAllByRole("tab")).toHaveLength(4);
+
+    harness.resize(300);
+
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+
+    expect(screen.getByRole("tab", { name: "Reviews" })).toHaveAttribute("aria-selected", "true");
+
+    expect(screen.getByRole("button", { name: /^More$/ })).toBeInTheDocument();
+
+    expect(props.savedViews.onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("separates overflowed standard views from custom views", async () => {
+    const user = userEvent.setup();
+    const harness = createResponsiveHarness(1280);
+    const props = createResponsiveProps();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          moreItems: [
+            { key: "reviews", label: "Reviews" },
+            { key: "follow-ups", label: "Follow-ups" },
+          ],
+          selectedKey: "reviews",
+        }}
+      />,
+    );
+
+    harness.resize(300);
+
+    await user.click(screen.getByRole("button", { name: /^More$/ }));
+
+    const standardGroup = screen.getByRole("group", {
+      name: "Standard views",
+    });
+
+    const customGroup = screen.getByRole("group", {
+      name: "Custom views",
+    });
+
+    expect(within(standardGroup).getAllByRole("button")).toHaveLength(3);
+
+    expect(within(standardGroup).getByRole("button", { name: "Overview" })).toBeInTheDocument();
+
+    expect(within(standardGroup).getByRole("button", { name: "Patients" })).toBeInTheDocument();
+
+    expect(
+      within(standardGroup).getByRole("button", {
+        name: "Appointments",
+      }),
+    ).toBeInTheDocument();
+
+    expect(within(customGroup).getAllByRole("button")).toHaveLength(2);
+
+    expect(
+      within(standardGroup).queryByRole("button", { name: "Reviews" }),
+    ).not.toBeInTheDocument();
+
+    const selected = within(customGroup).getByRole("button", {
+      name: "Reviews",
+    });
+
+    expect(selected).toHaveAttribute("aria-pressed", "true");
+
+    expect(selected.querySelector(".zb-grid__more-views-check")).toBeInTheDocument();
+  });
+
+  it("restores standard tabs alongside the selected custom view", () => {
+    const harness = createResponsiveHarness(1280);
+    const props = createResponsiveProps();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          moreItems: [
+            { key: "reviews", label: "Reviews" },
+            { key: "follow-ups", label: "Follow-ups" },
+          ],
+          selectedKey: "reviews",
+        }}
+      />,
+    );
+
+    harness.resize(300);
+
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+
+    harness.resize(1280);
+
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Overview",
+      "Patients",
+      "Appointments",
+      "Reviews",
+    ]);
+
+    expect(screen.getByRole("tab", { name: "Reviews" })).toHaveAttribute("aria-selected", "true");
+
+    expect(screen.getByRole("button", { name: /^More$/ })).toBeInTheDocument();
+
+    expect(props.savedViews.onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("searches overflowed standard views and custom views", async () => {
+    const user = userEvent.setup();
+    const harness = createResponsiveHarness(1280);
+    const props = createResponsiveProps();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          moreItems: [
+            { key: "reviews", label: "Reviews" },
+            { key: "follow-ups", label: "Follow-ups" },
+          ],
+          selectedKey: "reviews",
+        }}
+      />,
+    );
+
+    harness.resize(300);
+
+    await user.click(screen.getByRole("button", { name: /^More$/ }));
+
+    const dialog = screen.getByRole("dialog", {
+      name: "More views",
+    });
+
+    const input = within(dialog).getByRole("searchbox", {
+      name: "Search views",
+    });
+
+    await user.type(input, "patients");
+
+    expect(within(dialog).getByRole("button", { name: "Patients" })).toBeInTheDocument();
+
+    expect(within(dialog).queryByRole("button", { name: "Reviews" })).not.toBeInTheDocument();
+
+    await user.clear(input);
+    await user.type(input, "reviews");
+
+    expect(within(dialog).getByRole("button", { name: "Reviews" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    expect(within(dialog).queryByRole("button", { name: "Patients" })).not.toBeInTheDocument();
+  });
+
+  it("requests selection of an overflowed standard view through More", async () => {
+    const user = userEvent.setup();
+    const harness = createResponsiveHarness(1280);
+    const props = createResponsiveProps();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          moreItems: [
+            { key: "reviews", label: "Reviews" },
+            { key: "follow-ups", label: "Follow-ups" },
+          ],
+          selectedKey: "reviews",
+        }}
+      />,
+    );
+
+    harness.resize(300);
+
+    const trigger = screen.getByRole("button", { name: /^More$/ });
+
+    await user.click(trigger);
+
+    const group = screen.getByRole("group", {
+      name: "Standard views",
+    });
+
+    await user.click(within(group).getByRole("button", { name: "Patients" }));
+
+    expect(props.savedViews.onSelectionChange).toHaveBeenCalledTimes(1);
+
+    expect(props.savedViews.onSelectionChange).toHaveBeenCalledWith("patients");
+
+    expect(screen.queryByRole("dialog", { name: "More views" })).not.toBeInTheDocument();
+
+    expect(trigger).toHaveFocus();
+
+    expect(screen.getByRole("tab", { name: "Reviews" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("shows a saved view summary for an overflowed standard view", async () => {
+    const user = userEvent.setup();
+    const harness = createResponsiveHarness(1280);
+    const props = createResponsiveProps();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          items: props.savedViews.items.map((view) =>
+            view.key === "patients"
+              ? {
+                  ...view,
+                  summary: {
+                    description: "Protected view",
+                    filters: "Status: Active",
+                    sort: "Priority ↓",
+                    group: "Not grouped",
+                    columns: "8 shown",
+                    density: "Regular",
+                  },
+                }
+              : view,
+          ),
+          moreItems: [
+            { key: "reviews", label: "Reviews" },
+            { key: "follow-ups", label: "Follow-ups" },
+          ],
+          selectedKey: "reviews",
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("tab", { name: "Patients" })).toBeInTheDocument();
+
+    harness.resize(300);
+
+    expect(screen.queryByRole("tab", { name: "Patients" })).not.toBeInTheDocument();
+
+    const trigger = screen.getByRole("button", { name: /^More$/ });
+
+    await user.click(trigger);
+
+    const group = screen.getByRole("group", {
+      name: "Standard views",
+    });
+
+    const patients = within(group).getByRole("button", {
+      name: "Patients",
+    });
+
+    await user.hover(patients);
+
+    await waitFor(() => {
+      const tooltip = screen.getByRole("tooltip");
+
+      expect(tooltip).toHaveClass("zb-grid__view-summary");
+      expect(tooltip).toHaveTextContent("Patients");
+      expect(tooltip).toHaveTextContent("Protected view");
+      expect(tooltip).toHaveTextContent("Status: Active");
+      expect(tooltip).toHaveTextContent("Priority ↓");
+      expect(tooltip).toHaveTextContent("8 shown");
+      expect(tooltip).toHaveTextContent("Regular");
+    });
+
+    expect(props.savedViews.onSelectionChange).not.toHaveBeenCalled();
+
+    expect(screen.getByRole("tab", { name: "Reviews" })).toHaveAttribute("aria-selected", "true");
+
+    await user.click(trigger);
+
+    expect(screen.queryByRole("dialog", { name: "More views" })).not.toBeInTheDocument();
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });
 
   it("retains the same toolbar observer across renders and resizes", () => {
@@ -7409,6 +8901,12 @@ describe("responsive toolbar", () => {
     await user.click(
       within(harness.getToolbar()).getByRole("button", {
         name: "Search",
+      }),
+    );
+
+    await user.click(
+      screen.getByRole("textbox", {
+        name: "Search records",
       }),
     );
 
@@ -8436,6 +9934,65 @@ describe("toolbar tooltips", () => {
     };
   }
 
+  const savedViewSummary = {
+    description: "Protected view",
+    filters: "No filters",
+    sort: "Priority ↓ +1",
+    group: "Not grouped",
+    columns: "8 shown",
+    density: "Regular",
+  };
+
+  function createSummaryTooltipProps() {
+    return {
+      ...createTooltipProps(),
+      savedViews: {
+        items: [
+          {
+            key: "overview",
+            label: "Overview",
+            summary: savedViewSummary,
+          },
+          {
+            key: "patients",
+            label: "Patients",
+            summary: {
+              ...savedViewSummary,
+              description: "Standard view",
+              filters: "Status: Active",
+            },
+          },
+          {
+            key: "appointments",
+            label: "Appointments",
+          },
+        ],
+        moreItems: [
+          {
+            key: "high-risk",
+            label: "High-risk this week",
+            summary: {
+              ...savedViewSummary,
+              description: "Custom view · only you",
+              filters: "2 filters",
+            },
+          },
+          {
+            key: "outreach",
+            label: "My outreach",
+            summary: {
+              ...savedViewSummary,
+              description: "Custom view · only you",
+              filters: "Program: Outreach",
+            },
+          },
+        ],
+        selectedKey: "overview",
+        onSelectionChange: vi.fn(),
+      },
+    };
+  }
+
   function getTooltipTrigger(label: string) {
     const trigger = document.querySelector<HTMLElement>(`[data-grid-tooltip="${label}"]`);
 
@@ -8463,6 +10020,10 @@ describe("toolbar tooltips", () => {
     anchor: DOMRect,
     tooltipWidth = 120,
     tooltipHeight = 28,
+    menuGeometry?: {
+      element: HTMLElement;
+      rect: DOMRect;
+    },
   ) {
     const originalRect = Element.prototype.getBoundingClientRect;
 
@@ -8471,6 +10032,10 @@ describe("toolbar tooltips", () => {
     ) {
       if (this === trigger) {
         return anchor;
+      }
+
+      if (menuGeometry && this === menuGeometry.element) {
+        return menuGeometry.rect;
       }
 
       if (this.classList.contains("zb-grid__tooltip")) {
@@ -8508,6 +10073,505 @@ describe("toolbar tooltips", () => {
     cleanup();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("shows a saved view summary after the 500ms hover delay", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Overview");
+
+    hoverTooltipTrigger(trigger);
+
+    advanceTooltipTime(499);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    advanceTooltipTime(1);
+
+    expect(screen.getByRole("tooltip")).toHaveClass("zb-grid__view-summary");
+  });
+
+  it("renders all saved view summary fields", () => {
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    focusTooltipTrigger(getTooltipTrigger("Overview"));
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(within(tooltip).getByText("Overview")).toBeInTheDocument();
+    expect(within(tooltip).getByText("Protected view")).toBeInTheDocument();
+
+    const expectedFields = [
+      ["Filters", "No filters"],
+      ["Sort", "Priority ↓ +1"],
+      ["Group", "Not grouped"],
+      ["Columns", "8 shown"],
+      ["Density", "Regular"],
+    ];
+
+    for (const [label, value] of expectedFields) {
+      expect(tooltip).toHaveTextContent(`${label}${value}`);
+    }
+
+    expect(tooltip.querySelectorAll("dt")).toHaveLength(5);
+    expect(tooltip.querySelectorAll("dd")).toHaveLength(5);
+  });
+
+  it("shows a saved view summary immediately on keyboard focus", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Patients");
+
+    focusTooltipTrigger(trigger);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip).toHaveTextContent("Patients");
+    expect(tooltip).toHaveTextContent("Status: Active");
+    expect(trigger).toHaveFocus();
+  });
+
+  it("positions the saved view summary below and left-aligned with its trigger", () => {
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Overview");
+
+    mockTooltipGeometry(trigger, new DOMRect(100, 40, 80, 32), 260, 155);
+
+    focusTooltipTrigger(trigger);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip.style.left).toBe("100px");
+    expect(tooltip.style.top).toBe("76px");
+  });
+
+  it("associates the saved view summary with its trigger", () => {
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Overview");
+
+    focusTooltipTrigger(trigger);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(trigger.getAttribute("aria-describedby")?.split(/\s+/)).toContain(tooltip.id);
+  });
+
+  it("keeps the saved view summary visible while hovered", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    const trigger = getTooltipTrigger("Overview");
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    fireEvent.pointerOut(trigger, {
+      pointerType: "mouse",
+      relatedTarget: tooltip,
+    });
+
+    fireEvent.pointerOver(tooltip, {
+      pointerType: "mouse",
+      relatedTarget: trigger,
+    });
+
+    advanceTooltipTime(200);
+
+    expect(tooltip).toBeInTheDocument();
+
+    fireEvent.pointerOut(tooltip, {
+      pointerType: "mouse",
+      relatedTarget: document.body,
+    });
+
+    advanceTooltipTime(150);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("dismisses a saved view summary with Escape without selecting the view", () => {
+    const props = createSummaryTooltipProps();
+
+    render(<DataGrid {...props} />);
+
+    const trigger = getTooltipTrigger("Patients");
+
+    focusTooltipTrigger(trigger);
+
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+    fireEvent.keyDown(trigger, { key: "Escape" });
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    expect(props.savedViews.onSelectionChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("preserves the protected dirty view warning in a saved view summary", () => {
+    const props = createSummaryTooltipProps();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          items: props.savedViews.items.map((view) =>
+            view.key === "overview" ? { ...view, dirty: true } : view,
+          ),
+          saveChanges: {
+            modified: true,
+            canSave: false,
+            onSave: vi.fn(),
+            onRevert: vi.fn(),
+          },
+        }}
+      />,
+    );
+
+    focusTooltipTrigger(getTooltipTrigger("Overview"));
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip).toHaveTextContent("Protected view");
+    expect(tooltip).toHaveTextContent("You can change this view but not save it.");
+    expect(tooltip).toHaveTextContent("No filters");
+  });
+
+  it("shows a saved view summary for a custom view inside More", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+
+    const dialog = screen.getByRole("dialog", { name: "More views" });
+    const trigger = within(dialog).getByRole("button", {
+      name: "High-risk this week",
+    });
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip).toHaveClass("zb-grid__view-summary");
+    expect(tooltip).toHaveTextContent("High-risk this week");
+    expect(tooltip).toHaveTextContent("Custom view · only you");
+    expect(tooltip).toHaveTextContent("2 filters");
+  });
+
+  it("positions a custom view summary to the left of the More menu", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+
+    const dialog = screen.getByRole("dialog", { name: "More views" });
+
+    const trigger = within(dialog).getByRole("button", {
+      name: "High-risk this week",
+    });
+
+    mockTooltipGeometry(trigger, new DOMRect(410, 140, 260, 30), 260, 155, {
+      element: dialog,
+      rect: new DOMRect(400, 100, 280, 220),
+    });
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip.style.left).toBe("136px");
+    expect(tooltip.style.top).toBe("140px");
+    expect(tooltip.style.visibility).toBe("visible");
+  });
+
+  it("positions a custom view summary to the right when left placement is unavailable", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+
+    const dialog = screen.getByRole("dialog", { name: "More views" });
+
+    const trigger = within(dialog).getByRole("button", {
+      name: "High-risk this week",
+    });
+
+    mockTooltipGeometry(trigger, new DOMRect(50, 140, 260, 30), 260, 155, {
+      element: dialog,
+      rect: new DOMRect(40, 100, 280, 220),
+    });
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip.style.left).toBe("324px");
+    expect(tooltip.style.top).toBe("140px");
+    expect(tooltip.style.visibility).toBe("visible");
+  });
+
+  it("falls back to vertical placement when neither side of More has sufficient space", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+
+    const dialog = screen.getByRole("dialog", { name: "More views" });
+
+    const trigger = within(dialog).getByRole("button", {
+      name: "High-risk this week",
+    });
+
+    const { width } = getTooltipViewport();
+
+    mockTooltipGeometry(trigger, new DOMRect(50, 140, width - 100, 30), 260, 155, {
+      element: dialog,
+      rect: new DOMRect(40, 100, width - 80, 220),
+    });
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip.style.left).toBe("50px");
+    expect(tooltip.style.top).toBe("174px");
+    expect(tooltip.style.visibility).toBe("visible");
+  });
+
+  it("shows a saved view summary for a promoted custom tab", () => {
+    const props = createSummaryTooltipProps();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          selectedKey: "outreach",
+        }}
+      />,
+    );
+
+    const trigger = screen.getByRole("tab", {
+      name: "My outreach",
+    });
+
+    focusTooltipTrigger(trigger);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip).toHaveTextContent("My outreach");
+    expect(tooltip).toHaveTextContent("Program: Outreach");
+    expect(trigger).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("dismisses a saved view summary before closing More with Escape", () => {
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    const moreTrigger = screen.getByRole("button", { name: "More" });
+
+    fireEvent.click(moreTrigger);
+
+    const dialog = screen.getByRole("dialog", { name: "More views" });
+    const trigger = within(dialog).getByRole("button", {
+      name: "High-risk this week",
+    });
+
+    focusTooltipTrigger(trigger);
+
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+    fireEvent.keyDown(trigger, { key: "Escape" });
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(dialog).toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+
+    fireEvent.keyDown(trigger, { key: "Escape" });
+
+    expect(screen.queryByRole("dialog", { name: "More views" })).not.toBeInTheDocument();
+
+    expect(moreTrigger).toHaveFocus();
+  });
+
+  it("removes a saved view summary when its More entry is selected", () => {
+    const props = createSummaryTooltipProps();
+
+    render(<DataGrid {...props} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+
+    const dialog = screen.getByRole("dialog", { name: "More views" });
+    const trigger = within(dialog).getByRole("button", {
+      name: "My outreach",
+    });
+
+    focusTooltipTrigger(trigger);
+
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+    fireEvent.click(trigger);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "More views" })).not.toBeInTheDocument();
+
+    expect(props.savedViews.onSelectionChange).toHaveBeenCalledWith("outreach");
+  });
+
+  it("updates a visible saved view summary when its configuration changes", async () => {
+    const props = createSummaryTooltipProps();
+
+    const { rerender } = render(<DataGrid {...props} />);
+
+    focusTooltipTrigger(getTooltipTrigger("Overview"));
+
+    expect(screen.getByRole("tooltip")).toHaveTextContent("No filters");
+
+    rerender(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          items: props.savedViews.items.map((view) =>
+            view.key === "overview"
+              ? {
+                  ...view,
+                  summary: {
+                    ...savedViewSummary,
+                    filters: "Status: Active",
+                    density: "Compact",
+                  },
+                }
+              : view,
+          ),
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      const tooltip = screen.getByRole("tooltip");
+
+      expect(tooltip).toHaveTextContent("Status: Active");
+      expect(tooltip).toHaveTextContent("Compact");
+      expect(tooltip).not.toHaveTextContent("No filters");
+    });
+  });
+
+  it("dismisses a saved view summary when its trigger is removed", async () => {
+    const props = createSummaryTooltipProps();
+
+    const { rerender } = render(<DataGrid {...props} />);
+
+    focusTooltipTrigger(getTooltipTrigger("Patients"));
+
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+    rerender(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          items: props.savedViews.items.filter((view) => view.key !== "patients"),
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    });
+  });
+
+  it("cancels a pending saved view summary when More opens", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    hoverTooltipTrigger(getTooltipTrigger("Overview"));
+
+    advanceTooltipTime(250);
+
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+
+    advanceTooltipTime(500);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "More views" })).toBeInTheDocument();
+  });
+
+  it("shows standard saved view summaries while More is open", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+
+    const dialog = screen.getByRole("dialog", { name: "More views" });
+
+    hoverTooltipTrigger(getTooltipTrigger("Patients"));
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip).toHaveClass("zb-grid__view-summary");
+    expect(tooltip).toHaveTextContent("Patients");
+    expect(tooltip).toHaveTextContent("Status: Active");
+    expect(dialog).toBeInTheDocument();
+  });
+
+  it("suppresses unrelated toolbar tooltips while More is open", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+
+    hoverTooltipTrigger(getTooltipTrigger("Add filter"));
+    advanceTooltipTime(500);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "More views" })).toBeInTheDocument();
+  });
+
+  it("does not require saved view summary metadata for existing consumers", () => {
+    vi.useFakeTimers();
+
+    render(<DataGrid {...createSummaryTooltipProps()} />);
+
+    const trigger = screen.getByRole("tab", {
+      name: "Appointments",
+    });
+
+    expect(trigger).not.toHaveAttribute("data-grid-view-summary");
+
+    hoverTooltipTrigger(trigger);
+    advanceTooltipTime(500);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    hoverTooltipTrigger(getTooltipTrigger("Add filter"));
+    advanceTooltipTime(500);
+
+    const tooltip = screen.getByRole("tooltip");
+
+    expect(tooltip).toHaveTextContent("Add filter");
+    expect(tooltip).not.toHaveClass("zb-grid__view-summary");
   });
 
   it("does not show a tooltip before interaction", () => {
