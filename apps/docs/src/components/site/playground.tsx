@@ -1303,7 +1303,7 @@ export function Playground({
   const [props, setProps] = React.useState<Props>(initial);
   const [dataGridSearchSelection, setDataGridSearchSelection] = React.useState<
     readonly SearchableFieldKey[]
-  >(["name", "mrn"]);
+  >(["client"]);
   const [dataGridSimulateSearchFailure, setDataGridSimulateSearchFailure] = React.useState(false);
   const [log, setLog] = React.useState<string[]>([]);
   const dark = useSiteTheme();
@@ -1313,13 +1313,21 @@ export function Playground({
   const brand = useAntdBrandTokens(dark);
   const dataGridSearchScope: SearchScopeConfig = {
     fields: [
-      { key: "name", label: "Patient name" },
-      { key: "mrn", label: "Patient identifier" },
-      { key: "program", label: "Program" },
+      {
+        key: "client",
+        label: "Client name and MRN",
+        shortLabel: "Client",
+      },
+      {
+        key: "provider",
+        label: "Assigned provider",
+        shortLabel: "Provider",
+      },
     ],
     selected: dataGridSearchSelection,
-    zeroSelectedBehavior: "allow",
+    zeroSelectedBehavior: "block",
     rerunOnSelectionChange: true,
+    description: "Restricted values are never searched.",
     onSelectionChange: setDataGridSearchSelection,
     onSearch: async (query, selected) => {
       if (dataGridSimulateSearchFailure) {
