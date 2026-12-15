@@ -7881,7 +7881,7 @@ button.zb-prov:focus-visible,
   inline-size: 280px;
   min-inline-size: 0;
   max-inline-size: calc(100vw - 2rem);
-  max-block-size: min(360px, 60vh);
+  max-block-size: min(360px, 60vh, var(--zb-grid-popover-max-height, 100vh));
   grid-template-rows: auto minmax(0, 1fr);
   z-index: 40;
   animation: none;
@@ -8160,15 +8160,22 @@ button.zb-prov:focus-visible,
   color: var(--zb-grid-muted);
 }
 
-@media (hover: none) {
+@media (hover: none), (any-pointer: coarse) {
   .zb-grid__custom-view-action-trigger {
     opacity: 1;
   }
 
   .zb-grid__more-view-row:has(> .zb-menu__item[aria-pressed="true"])
+    > .zb-grid__custom-view-action-trigger,
+  .zb-grid__more-view-row:has(> .zb-menu__item[aria-pressed="true"]):is(
+      :hover,
+      :focus-within,
+      [data-actions-open="true"]
+    )
     > .zb-grid__custom-view-action-trigger {
     inline-size: 1.5rem;
     margin-inline-end: 0.5rem;
+    transition: none;
   }
 }
 
@@ -8277,6 +8284,26 @@ button.zb-prov:focus-visible,
   white-space: nowrap;
 }
 
+/* Keep anchored toolbar popovers within the available viewport space. */
+.zb-grid__more-actions-menu,
+.zb-grid__view-settings-menu,
+.zb-grid__save-options-menu,
+.zb-grid__search-settings {
+  box-sizing: border-box;
+  max-block-size: var(--zb-grid-popover-max-height, none);
+}
+
+.zb-grid__more-actions-menu,
+.zb-grid__view-settings-menu,
+.zb-grid__save-options-menu {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.zb-grid__search-settings {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 /* Built-in search control */
 .zb-grid__search {
   position: relative;
@@ -8372,6 +8399,7 @@ button.zb-prov:focus-visible,
 
 .zb-grid__search-settings-trigger,
 .zb-grid__search-clear {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -8407,6 +8435,17 @@ button.zb-prov:focus-visible,
 
 .zb-grid__search-settings-trigger > svg {
   flex: 0 0 auto;
+}
+
+/* Extend touch targets without changing the visible Search controls. */
+@media (any-pointer: coarse) {
+  .zb-grid__search-settings-trigger::after,
+  .zb-grid__search-clear::after {
+    content: "";
+    position: absolute;
+    inset-block: -0.25rem;
+    inset-inline: 0;
+  }
 }
 
 .zb-grid__search-settings-trigger:hover,

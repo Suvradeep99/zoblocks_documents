@@ -838,6 +838,115 @@ function getEffectiveSearchScope(scope?: DataGridSearchScopeConfig): {
   return { fields: [], blocked: false };
 }
 
+/**
+ * Keep toolbar popovers anchored to their triggers and inside the viewport.
+ * Preserve the existing DOM structure, focus handling and theme inheritance.
+ */
+function useToolbarPopoverPosition(
+  open: boolean,
+  triggerRef: React.RefObject<HTMLElement | null>,
+  popoverRef: React.RefObject<HTMLElement | null>,
+  alignment: "start" | "end",
+) {
+  React.useLayoutEffect(() => {
+    if (!open) return;
+
+    const trigger = triggerRef.current;
+    const popover = popoverRef.current;
+
+    if (!trigger || !popover) return;
+
+    const updatePosition = () => {
+      if (!trigger.isConnected || !popover.isConnected) return;
+
+      const viewportPadding = 8;
+      const gap = 4;
+
+      const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+
+      const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
+
+      const triggerRect = trigger.getBoundingClientRect();
+
+      // Measure the preferred size without the previous viewport constraint.
+      // Keep any static CSS limits, such as the More views height cap.
+      popover.style.removeProperty("--zb-grid-popover-max-height");
+
+      const menuWidth = popover.offsetWidth;
+      const menuHeight = popover.offsetHeight;
+
+      const rtl = getComputedStyle(trigger).direction === "rtl";
+
+      const alignLeft = alignment === "start" ? !rtl : rtl;
+
+      const preferredLeft = alignLeft ? triggerRect.left : triggerRect.right - menuWidth;
+
+      const left = Math.max(
+        viewportPadding,
+        Math.min(preferredLeft, viewportWidth - menuWidth - viewportPadding),
+      );
+
+      const spaceBelow = Math.max(0, viewportHeight - triggerRect.bottom - gap - viewportPadding);
+
+      const spaceAbove = Math.max(0, triggerRect.top - gap - viewportPadding);
+
+      const openAbove = menuHeight > spaceBelow && spaceAbove > spaceBelow;
+
+      const availableHeight = openAbove ? spaceAbove : spaceBelow;
+
+      popover.style.setProperty("--zb-grid-popover-max-height", `${availableHeight}px`);
+
+      const renderedHeight = popover.offsetHeight;
+
+      const top = openAbove ? triggerRect.top - gap - renderedHeight : triggerRect.bottom + gap;
+
+      const offsetParent = popover.offsetParent;
+
+      if (!(offsetParent instanceof HTMLElement)) return;
+
+      const parentRect = offsetParent.getBoundingClientRect();
+
+      popover.style.left = `${
+        left - parentRect.left - offsetParent.clientLeft + offsetParent.scrollLeft
+      }px`;
+
+      popover.style.top = `${
+        Math.max(viewportPadding, top) -
+        parentRect.top -
+        offsetParent.clientTop +
+        offsetParent.scrollTop
+      }px`;
+
+      popover.style.right = "auto";
+      popover.style.bottom = "auto";
+    };
+
+    updatePosition();
+
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(updatePosition) : null;
+
+    observer?.observe(trigger);
+    observer?.observe(popover);
+
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+
+    return () => {
+      observer?.disconnect();
+
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+
+      popover.style.removeProperty("--zb-grid-popover-max-height");
+      popover.style.removeProperty("left");
+      popover.style.removeProperty("top");
+      popover.style.removeProperty("right");
+      popover.style.removeProperty("bottom");
+    };
+  }, [open, triggerRef, popoverRef, alignment]);
+}
+
 export function DataGrid<Row>({
   caption,
   title,
@@ -1150,6 +1259,30 @@ export function DataGrid<Row>({
     if (!toolbar) return;
 
     const previousFocus = lastToolbarFocusRef.current;
+
+    // A secondary action can return while More actions remains mounted.
+    if (
+      previousFocus === moreActionsTriggerRef.current &&
+      previousFocus != null &&
+      previousFocus.isConnected &&
+      document.hasFocus() &&
+      document.activeElement === previousFocus &&
+      !moreActionsOpen &&
+      lastOverflowActionRef.current != null
+    ) {
+      const restoredAction =
+        lastOverflowActionRef.current === "fullscreen"
+          ? fullScreenTriggerRef.current
+          : criteriaTriggerRef.current;
+
+      if (
+        restoredAction?.isConnected &&
+        !restoredAction.matches(':disabled, [aria-disabled="true"]')
+      ) {
+        restoredAction.focus({ preventScroll: true });
+        return;
+      }
+    }
 
     if (
       previousFocus &&
@@ -1512,6 +1645,23 @@ export function DataGrid<Row>({
   const searchContainerRef = React.useRef<HTMLDivElement>(null);
   const searchTriggerRef = React.useRef<HTMLButtonElement>(null);
   const searchSettingsTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const searchSettingsPopoverRef = React.useRef<HTMLDivElement>(null);
+
+  useToolbarPopoverPosition(moreViewsOpen, moreViewsTriggerRef, moreViewsMenuRef, "start");
+
+  useToolbarPopoverPosition(saveOptionsOpen, saveOptionsTriggerRef, saveOptionsMenuRef, "start");
+
+  useToolbarPopoverPosition(
+    searchSettingsOpen,
+    searchSettingsTriggerRef,
+    searchSettingsPopoverRef,
+    "end",
+  );
+
+  useToolbarPopoverPosition(viewSettingsOpen, viewSettingsTriggerRef, viewSettingsMenuRef, "end");
+
+  useToolbarPopoverPosition(moreActionsOpen, moreActionsTriggerRef, moreActionsMenuRef, "end");
+
   const searchAbortRef = React.useRef<AbortController | null>(null);
   const searchConfigRef = React.useRef(search);
   const previousSearchViewRef = React.useRef(savedViews?.selectedKey);
@@ -3074,15 +3224,17 @@ export function DataGrid<Row>({
 
   let toolbarExpanded = preferredToolbarExpanded || compactToolbar;
   let searchFieldWidth = 300;
-  let overflowSecondaryActions = compactToolbar;
+  let overflowCriteriaAction = false;
+  let overflowFullScreenAction = compactToolbar;
+  let hideCollapseAction = compactToolbar;
   let iconOnlySaveChanges = false;
   let truncateSelectedSavedView = false;
 
   const getActionLayout = () => {
-    const moveFullScreenToMore = Boolean(fullScreen) && overflowSecondaryActions && toolbarExpanded;
+    const moveFullScreenToMore = Boolean(fullScreen) && overflowFullScreenAction && toolbarExpanded;
 
     const moveCriteriaToMore =
-      criteriaVisibility != null && overflowSecondaryActions && !compactToolbar;
+      criteriaVisibility != null && overflowCriteriaAction && !compactToolbar;
 
     const hasMoreActions = moveFullScreenToMore || moveCriteriaToMore;
 
@@ -3091,8 +3243,7 @@ export function DataGrid<Row>({
       moveCriteriaToMore,
       hasMoreActions,
 
-      showCollapseAction:
-        Boolean(collapsibleToolbar) && !overflowSecondaryActions && !compactToolbar,
+      showCollapseAction: Boolean(collapsibleToolbar) && !hideCollapseAction && !compactToolbar,
 
       showFilterAction: filter != null && toolbarExpanded && !compactToolbar,
 
@@ -3230,12 +3381,21 @@ export function DataGrid<Row>({
       visibleSavedViews.splice(removableIndex, 1);
     }
 
-    // Priority 3: overflow secondary actions and remove Collapse.
-    if (!overflowSecondaryActions && exceedsAvailableWidth()) {
-      overflowSecondaryActions = true;
+    // Priority 3: overflow Criteria first, then Full screen if needed.
+    // Remove Collapse when the complete toolbar no longer fits.
+    if (!compactToolbar && exceedsAvailableWidth()) {
+      hideCollapseAction = true;
 
       // Do not leave controls collapsed when their expand action disappears.
       toolbarExpanded = true;
+
+      if (criteriaVisibility != null) {
+        overflowCriteriaAction = true;
+      }
+
+      if (exceedsAvailableWidth() && fullScreen) {
+        overflowFullScreenAction = true;
+      }
     }
 
     // Priority 4: use the icon-only primary Save action.
@@ -4242,7 +4402,11 @@ export function DataGrid<Row>({
                         </div>
 
                         {searchSettingsOpen && showSearchSettings && searchScope ? (
-                          <div id={searchSettingsId} className="zb-grid__search-settings">
+                          <div
+                            ref={searchSettingsPopoverRef}
+                            id={searchSettingsId}
+                            className="zb-grid__search-settings"
+                          >
                             <fieldset className="zb-grid__search-scope">
                               <legend>Search in</legend>
 
@@ -4725,10 +4889,14 @@ export function DataGrid<Row>({
                       aria-expanded={moreActionsOpen}
                       aria-controls={moreActionsOpen ? moreActionsMenuId : undefined}
                       data-grid-tooltip="More actions"
-                      onClick={() => setMoreActionsOpen((current) => !current)}
+                      onClick={() => {
+                        lastOverflowActionRef.current = null;
+                        setMoreActionsOpen((current) => !current);
+                      }}
                       onKeyDown={(event) => {
                         if (event.key === "ArrowDown") {
                           event.preventDefault();
+                          lastOverflowActionRef.current = null;
                           setMoreActionsOpen(true);
                         }
                       }}

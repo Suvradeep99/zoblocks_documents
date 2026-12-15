@@ -2392,7 +2392,9 @@ describe("more saved views", () => {
 
     const trigger = screen.getByRole("button", { name: "More" });
 
-    trigger.focus();
+    act(() => {
+      trigger.focus();
+    });
 
     await user.keyboard("{ArrowDown}");
 
@@ -8444,6 +8446,100 @@ describe("responsive toolbar", () => {
     expect(input).toHaveValue("Morgan");
   });
 
+  it("overflows criteria before full screen and restores actions in reverse order", async () => {
+    const user = userEvent.setup();
+    const harness = createResponsiveHarness(1600);
+    const props = createResponsiveProps();
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          items: [{ key: "overview", label: "A".repeat(100) }],
+        }}
+      />,
+    );
+
+    const toolbar = within(harness.getToolbar());
+
+    // All actions fit at the initial width.
+    expect(toolbar.getByRole("button", { name: "Full screen" })).toBeInTheDocument();
+    expect(toolbar.getByRole("button", { name: "Hide criteria" })).toBeInTheDocument();
+    expect(toolbar.getByRole("button", { name: "Collapse toolbar" })).toBeInTheDocument();
+
+    expect(toolbar.queryByRole("button", { name: "More actions" })).not.toBeInTheDocument();
+
+    // Find the intermediate allocation where only Criteria overflows.
+    let intermediateWidth: number | undefined;
+
+    for (let width = 1200; width > 768; width -= 8) {
+      harness.resize(width);
+
+      if (
+        toolbar.queryByRole("button", { name: "More actions" }) &&
+        toolbar.queryByRole("button", { name: "Full screen" }) &&
+        !toolbar.queryByRole("button", { name: "Hide criteria" })
+      ) {
+        intermediateWidth = width;
+        break;
+      }
+    }
+
+    if (intermediateWidth === undefined) {
+      throw new Error("Criteria-only overflow stage was not reached");
+    }
+
+    expect(toolbar.queryByRole("button", { name: "Collapse toolbar" })).not.toBeInTheDocument();
+
+    await user.click(toolbar.getByRole("button", { name: "More actions" }));
+
+    const menu = within(screen.getByRole("menu", { name: "More actions" }));
+
+    expect(menu.getByRole("menuitem", { name: "Hide criteria" })).toBeInTheDocument();
+
+    expect(menu.queryByRole("menuitem", { name: "Full screen" })).not.toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+
+    // Further reduction moves both secondary actions into More.
+    harness.resize(769);
+
+    expect(toolbar.queryByRole("button", { name: "Full screen" })).not.toBeInTheDocument();
+
+    expect(toolbar.queryByRole("button", { name: "Hide criteria" })).not.toBeInTheDocument();
+
+    await user.click(toolbar.getByRole("button", { name: "More actions" }));
+
+    const overflowMenu = within(screen.getByRole("menu", { name: "More actions" }));
+
+    expect(overflowMenu.getByRole("menuitem", { name: "Full screen" })).toBeInTheDocument();
+
+    expect(overflowMenu.getByRole("menuitem", { name: "Hide criteria" })).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+
+    // Full screen returns before Criteria.
+    harness.resize(intermediateWidth);
+
+    expect(toolbar.getByRole("button", { name: "Full screen" })).toBeInTheDocument();
+
+    expect(toolbar.queryByRole("button", { name: "Hide criteria" })).not.toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "More actions" })).toBeInTheDocument();
+
+    // Restore the complete toolbar.
+    harness.resize(1600);
+
+    expect(toolbar.getByRole("button", { name: "Full screen" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Hide criteria" })).toBeInTheDocument();
+
+    expect(toolbar.getByRole("button", { name: "Collapse toolbar" })).toBeInTheDocument();
+
+    expect(toolbar.queryByRole("button", { name: "More actions" })).not.toBeInTheDocument();
+  });
+
   it("moves secondary actions into More actions before entering compact mode", async () => {
     const user = userEvent.setup();
     const harness = createResponsiveHarness(1280);
@@ -8829,6 +8925,55 @@ describe("responsive toolbar", () => {
     harness.resize(1280);
 
     expect(toolbar.getByRole("button", { name: "Full screen" })).toHaveFocus();
+  });
+
+  it("restores full screen focus while criteria remains in More actions", () => {
+    const harness = createResponsiveHarness(1600);
+    const props = createResponsiveProps();
+
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    render(
+      <DataGrid
+        {...props}
+        savedViews={{
+          ...props.savedViews,
+          items: [{ key: "overview", label: "A".repeat(100) }],
+        }}
+      />,
+    );
+
+    const toolbar = within(harness.getToolbar());
+
+    act(() => {
+      toolbar.getByRole("button", { name: "Full screen" }).focus();
+    });
+
+    harness.resize(769);
+
+    expect(toolbar.getByRole("button", { name: "More actions" })).toHaveFocus();
+
+    let restored = false;
+
+    for (let width = 777; width <= 1200; width += 8) {
+      harness.resize(width);
+
+      const fullScreen = toolbar.queryByRole("button", {
+        name: "Full screen",
+      });
+
+      if (
+        fullScreen &&
+        toolbar.queryByRole("button", { name: "More actions" }) &&
+        !toolbar.queryByRole("button", { name: "Hide criteria" })
+      ) {
+        expect(fullScreen).toHaveFocus();
+        restored = true;
+        break;
+      }
+    }
+
+    expect(restored).toBe(true);
   });
 
   it("restores criteria focus after desktop secondary action overflow", () => {
@@ -11301,5 +11446,231 @@ describe("toolbar tooltips", () => {
     advanceTooltipTime(250);
 
     expect(screen.getByRole("tooltip")).toHaveTextContent("Updated filter label");
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Toolbar popover viewport positioning                               */
+/* ------------------------------------------------------------------ */
+
+describe("toolbar popover viewport positioning", () => {
+  function createPopoverHarness(
+    initialAnchor = new DOMRect(500, 100, 32, 32),
+    initialViewportHeight = 768,
+  ) {
+    let anchor = initialAnchor;
+    let viewportHeight = initialViewportHeight;
+
+    const viewportWidth = 1024;
+    const menuWidth = 272;
+    const preferredMenuHeight = 300;
+
+    render(
+      <DataGrid
+        {...base}
+        coverage={CASELOAD_COVERAGE}
+        viewSettings={{
+          onDensityChange: vi.fn(),
+        }}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", {
+      name: "View settings",
+    });
+
+    const parent = trigger.parentElement!;
+
+    const originalRect = Element.prototype.getBoundingClientRect;
+
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this === trigger || this === parent) {
+        return anchor;
+      }
+
+      return originalRect.call(this);
+    });
+
+    const originalClientWidth = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "clientWidth",
+    )?.get;
+
+    const originalClientHeight = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "clientHeight",
+    )?.get;
+
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
+      if (this === document.documentElement) {
+        return viewportWidth;
+      }
+
+      return originalClientWidth?.call(this) ?? 0;
+    });
+
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      if (this === document.documentElement) {
+        return viewportHeight;
+      }
+
+      return originalClientHeight?.call(this) ?? 0;
+    });
+
+    const originalOffsetParent = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetParent",
+    )?.get;
+
+    const originalOffsetWidth = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetWidth",
+    )?.get;
+
+    const originalOffsetHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetHeight",
+    )?.get;
+
+    const isPopover = (element: HTMLElement) =>
+      element.classList.contains("zb-grid__view-settings-menu");
+
+    vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (isPopover(this)) {
+        return parent;
+      }
+
+      return originalOffsetParent?.call(this) ?? null;
+    });
+
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (isPopover(this)) {
+        return menuWidth;
+      }
+
+      return originalOffsetWidth?.call(this) ?? 0;
+    });
+
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (isPopover(this)) {
+        const constraint = Number.parseFloat(
+          this.style.getPropertyValue("--zb-grid-popover-max-height"),
+        );
+
+        return Number.isFinite(constraint)
+          ? Math.min(preferredMenuHeight, constraint)
+          : preferredMenuHeight;
+      }
+
+      return originalOffsetHeight?.call(this) ?? 0;
+    });
+
+    fireEvent.click(trigger);
+
+    const menu = screen.getByRole("menu", {
+      name: "View settings",
+    });
+
+    const getPosition = () => ({
+      left: anchor.left + Number.parseFloat(menu.style.left),
+      top: anchor.top + Number.parseFloat(menu.style.top),
+      maxHeight: Number.parseFloat(menu.style.getPropertyValue("--zb-grid-popover-max-height")),
+    });
+
+    const resize = (nextAnchor: DOMRect, nextViewportHeight: number) => {
+      anchor = nextAnchor;
+      viewportHeight = nextViewportHeight;
+
+      act(() => {
+        window.dispatchEvent(new Event("resize"));
+      });
+    };
+
+    return {
+      menu,
+      getPosition,
+      resize,
+    };
+  }
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("opens below the trigger with a four pixel gap", () => {
+    const { getPosition } = createPopoverHarness();
+
+    expect(getPosition()).toEqual({
+      left: 260,
+      top: 136,
+      maxHeight: 624,
+    });
+  });
+
+  it("flips above when there is insufficient space below", () => {
+    const { getPosition } = createPopoverHarness(new DOMRect(500, 650, 32, 32));
+
+    expect(getPosition()).toEqual({
+      left: 260,
+      top: 346,
+      maxHeight: 638,
+    });
+  });
+
+  it("clamps the popover to the horizontal viewport margins", () => {
+    const { getPosition, resize } = createPopoverHarness(new DOMRect(10, 100, 32, 32));
+
+    expect(getPosition().left).toBe(8);
+
+    resize(new DOMRect(1000, 100, 32, 32), 768);
+
+    expect(getPosition().left).toBe(744);
+  });
+
+  it("constrains height when neither side fits the preferred menu", () => {
+    const { menu, getPosition } = createPopoverHarness(new DOMRect(500, 200, 32, 32), 480);
+
+    expect(getPosition()).toEqual({
+      left: 260,
+      top: 236,
+      maxHeight: 236,
+    });
+
+    expect(menu.offsetHeight).toBe(236);
+  });
+
+  it("repositions an open popover when the viewport changes", () => {
+    const { getPosition, resize } = createPopoverHarness();
+
+    expect(getPosition().top).toBe(136);
+
+    resize(new DOMRect(500, 650, 32, 32), 768);
+
+    expect(getPosition().top).toBe(346);
+
+    resize(new DOMRect(500, 100, 32, 32), 768);
+
+    expect(getPosition().top).toBe(136);
+  });
+
+  it("recovers its preferred height when more space becomes available", () => {
+    const { menu, getPosition, resize } = createPopoverHarness(new DOMRect(500, 200, 32, 32), 480);
+
+    expect(menu.offsetHeight).toBe(236);
+
+    resize(new DOMRect(500, 100, 32, 32), 768);
+
+    expect(getPosition().maxHeight).toBe(624);
+    expect(menu.offsetHeight).toBe(300);
+    expect(getPosition().top).toBe(136);
   });
 });
