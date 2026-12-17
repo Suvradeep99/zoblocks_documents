@@ -177,7 +177,7 @@ export default defineComponentMeta({
 
   related: ["chart-context-menu", "result-value", "risk-indicator", "clinical-status"],
 
-  dependencies: ["clsx", "tailwind-merge", "@zoblocks/tabs"],
+  dependencies: ["clsx", "tailwind-merge", "lucide-react", "@zoblocks/tabs"],
   registryDependencies: ["utils", "tokens", "grid-core"],
 
   usage: `import { DataGrid, type DataGridColumn } from "@/components/zoblocks/data-grid";
