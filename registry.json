@@ -822,6 +822,7 @@
       "dependencies": [
         "clsx",
         "tailwind-merge",
+        "lucide-react",
         "@zoblocks/tabs"
       ],
       "registryDependencies": [

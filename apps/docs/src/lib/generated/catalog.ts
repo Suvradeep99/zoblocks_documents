@@ -6869,6 +6869,7 @@ export const CATALOG: ComponentDoc[] = [
     "dependencies": [
       "clsx",
       "tailwind-merge",
+      "lucide-react",
       "@zoblocks/tabs"
     ],
     "install": "npx @zoblocks/cli add data-grid",
