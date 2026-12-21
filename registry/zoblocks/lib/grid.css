@@ -45,6 +45,7 @@
   --zb-grid-pad-x: 0.75rem;
   --zb-grid-pad-y: 0.4rem;
   --zb-grid-font: var(--zb-text-sm, 0.875rem);
+  --zb-grid-search-width: 14rem;
 
   display: block;
   border: 1px solid var(--zb-grid-rule-strong);
@@ -251,7 +252,7 @@
   min-block-size: 30px;
 }
 
-.zb-grid__view-settings-item > .zb-menu__label {
+.zb-grid__view-settings-item > .zb-grid__view-settings-label {
   min-inline-size: 0;
   text-align: start;
 }
@@ -495,7 +496,7 @@
   min-inline-size: 0;
 }
 
-.zb-grid__saved-views .zb-tabs[data-zb-size="sm"] {
+.zb-grid__saved-views .zb-grid__saved-view-tabs[data-zb-size="sm"] {
   --zb-tabs-min-h: 2.4rem;
 }
 
@@ -736,17 +737,17 @@
   border-radius: 4px;
 }
 
-.zb-grid__more-view-row:has(> .zb-menu__item:hover) {
+.zb-grid__more-view-row:has(> [data-grid-more-view-option]:hover) {
   background: var(--zb-grid-sunk);
 }
 
-.zb-grid__more-view-row > .zb-menu__item {
+.zb-grid__more-view-row > [data-grid-more-view-option] {
   flex: 1 1 auto;
   min-inline-size: 0;
   background: transparent;
 }
 
-.zb-grid__more-view-row > .zb-menu__item:hover {
+.zb-grid__more-view-row > [data-grid-more-view-option]:hover {
   background: transparent;
 }
 .zb-grid__custom-view-action-trigger {
@@ -767,7 +768,7 @@
 }
 
 /* Sliding action button for selected custom views only */
-.zb-grid__more-view-row:has(> .zb-menu__item[aria-pressed="true"])
+.zb-grid__more-view-row:has(> [data-grid-more-view-option][aria-pressed="true"])
   > .zb-grid__custom-view-action-trigger {
   inline-size: 0;
   margin-inline-end: 0;
@@ -784,7 +785,7 @@
   opacity: 1;
 }
 
-.zb-grid__more-view-row:has(> .zb-menu__item[aria-pressed="true"]):is(
+.zb-grid__more-view-row:has(> [data-grid-more-view-option][aria-pressed="true"]):is(
     :hover,
     :focus-within,
     [data-actions-open="true"]
@@ -823,13 +824,13 @@
   animation: none;
 }
 
-.zb-grid__custom-view-action-menu .zb-menu__item {
+.zb-grid__custom-view-action-menu .zb-grid__custom-view-action-item {
   grid-template-columns: 1rem minmax(0, 1fr);
   gap: 0.5rem;
   font-size: 0.8125rem;
 }
 
-.zb-grid__custom-view-action-menu .zb-menu__item > svg {
+.zb-grid__custom-view-action-menu .zb-grid__custom-view-action-item > svg {
   color: var(--zb-grid-muted);
 }
 
@@ -838,9 +839,9 @@
     opacity: 1;
   }
 
-  .zb-grid__more-view-row:has(> .zb-menu__item[aria-pressed="true"])
+  .zb-grid__more-view-row:has(> [data-grid-more-view-option][aria-pressed="true"])
     > .zb-grid__custom-view-action-trigger,
-  .zb-grid__more-view-row:has(> .zb-menu__item[aria-pressed="true"]):is(
+  .zb-grid__more-view-row:has(> [data-grid-more-view-option][aria-pressed="true"]):is(
       :hover,
       :focus-within,
       [data-actions-open="true"]
@@ -853,7 +854,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .zb-grid__more-view-row:has(> .zb-menu__item[aria-pressed="true"])
+  .zb-grid__more-view-row:has(> [data-grid-more-view-option][aria-pressed="true"])
     > .zb-grid__custom-view-action-trigger {
     transition: none;
   }
@@ -878,7 +879,7 @@
   block-size: 2rem;
   border: 1px solid var(--zb-grid-accent-line);
   background: var(--zb-grid-surface);
-  color: var(--zb-accent-fg, var(--zb-grid-accent));
+  color: var(--zb-grid-accent);
   font: inherit;
   font-size: 0.8125rem;
   cursor: pointer;
@@ -916,12 +917,12 @@
 
 .zb-grid__save-changes-primary:disabled,
 .zb-grid__save-changes-primary[aria-disabled="true"],
-.zb-grid__save-options-menu .zb-menu__item[aria-disabled="true"] {
+.zb-grid__save-options-menu .zb-grid__save-option-item[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-.zb-grid__save-options-menu .zb-menu__item[aria-disabled="true"]:hover {
+.zb-grid__save-options-menu .zb-grid__save-option-item[aria-disabled="true"]:hover {
   background: transparent;
 }
 
@@ -949,7 +950,7 @@
   font-size: 0.8125rem;
 }
 
-.zb-grid__more-views-menu [data-grid-more-view-option] .zb-menu__label {
+.zb-grid__more-views-menu [data-grid-more-view-option] .zb-grid__more-view-label {
   grid-column: 1;
   min-inline-size: 0;
   overflow: hidden;
@@ -1012,7 +1013,7 @@
   display: flex;
   align-items: center;
   box-sizing: border-box;
-  inline-size: var(--zb-grid-search-width, 14rem);
+  inline-size: var(--zb-grid-search-width);
   max-inline-size: 100%;
   block-size: 2rem;
   border: 1px solid var(--zb-grid-rule);

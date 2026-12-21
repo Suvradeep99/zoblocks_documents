@@ -3680,6 +3680,7 @@ export function DataGrid<Row>({
                 <div ref={savedViewsContainerRef} className="zb-grid__saved-views">
                   <Tabs.Root
                     as="tabs"
+                    className="zb-grid__saved-view-tabs"
                     variant="pill"
                     activation="manual"
                     size="sm"
@@ -3834,7 +3835,9 @@ export function DataGrid<Row>({
                                       savedViews.onSelectionChange(view.key);
                                     }}
                                   >
-                                    <span className="zb-menu__label">{view.label}</span>
+                                    <span className="zb-menu__label zb-grid__more-view-label">
+                                      {view.label}
+                                    </span>
 
                                     {savedViews.selectedKey === view.key ? (
                                       <Check
@@ -3890,7 +3893,9 @@ export function DataGrid<Row>({
                                             savedViews.onSelectionChange(view.key);
                                           }}
                                         >
-                                          <span className="zb-menu__label">{view.label}</span>
+                                          <span className="zb-menu__label zb-grid__more-view-label">
+                                            {view.label}
+                                          </span>
 
                                           {savedViews.selectedKey === view.key ? (
                                             <Check
@@ -3996,7 +4001,7 @@ export function DataGrid<Row>({
                                 <button
                                   type="button"
                                   role="menuitem"
-                                  className="zb-menu__item"
+                                  className="zb-menu__item zb-grid__custom-view-action-item"
                                   onClick={() =>
                                     handleCustomViewAction("rename", customViewActionKey)
                                   }
@@ -4010,7 +4015,7 @@ export function DataGrid<Row>({
                                 <button
                                   type="button"
                                   role="menuitem"
-                                  className="zb-menu__item"
+                                  className="zb-menu__item zb-grid__custom-view-action-item"
                                   onClick={() =>
                                     handleCustomViewAction("duplicate", customViewActionKey)
                                   }
@@ -4029,7 +4034,7 @@ export function DataGrid<Row>({
                                   <button
                                     type="button"
                                     role="menuitem"
-                                    className="zb-menu__item"
+                                    className="zb-menu__item zb-grid__custom-view-action-item"
                                     onClick={() =>
                                       handleCustomViewAction("delete", customViewActionKey)
                                     }
@@ -4208,7 +4213,7 @@ export function DataGrid<Row>({
                               type="button"
                               role="menuitem"
                               tabIndex={-1}
-                              className="zb-menu__item"
+                              className="zb-menu__item zb-grid__save-option-item"
                               aria-disabled={saveChanges.offline || undefined}
                               aria-description={
                                 saveChanges.offline
@@ -4238,7 +4243,7 @@ export function DataGrid<Row>({
                               type="button"
                               role="menuitem"
                               tabIndex={-1}
-                              className="zb-menu__item"
+                              className="zb-menu__item zb-grid__save-option-item"
                               aria-disabled={saveChanges.offline || undefined}
                               aria-description={
                                 saveChanges.offline
@@ -4267,7 +4272,7 @@ export function DataGrid<Row>({
                             type="button"
                             role="menuitem"
                             tabIndex={-1}
-                            className="zb-menu__item"
+                            className="zb-menu__item zb-grid__save-option-item"
                             onClick={() => {
                               setSaveOptionsOpen(false);
                               restoreSavedViewFocus();
@@ -4650,7 +4655,9 @@ export function DataGrid<Row>({
                                 }}
                               >
                                 <Type size={16} aria-hidden="true" />
-                                <span className="zb-menu__label">Name</span>
+                                <span className="zb-menu__label zb-grid__view-settings-label">
+                                  Name
+                                </span>
                                 <span className="zb-grid__view-settings-value">
                                   {viewSettings.viewName ??
                                     selectedSavedView?.label ??
@@ -4675,7 +4682,9 @@ export function DataGrid<Row>({
                                 onClick={() => setViewSettingsPage("density")}
                               >
                                 <List size={16} aria-hidden="true" />
-                                <span className="zb-menu__label">Density</span>
+                                <span className="zb-menu__label zb-grid__view-settings-label">
+                                  Density
+                                </span>
                                 <span className="zb-grid__view-settings-value">
                                   {density.charAt(0).toUpperCase() + density.slice(1)}
                                 </span>
@@ -4697,7 +4706,9 @@ export function DataGrid<Row>({
                                 }}
                               >
                                 <Columns3 size={16} aria-hidden="true" />
-                                <span className="zb-menu__label">Manage columns</span>
+                                <span className="zb-menu__label zb-grid__view-settings-label">
+                                  Manage columns
+                                </span>
                                 <span className="zb-grid__view-settings-value">
                                   {visibleColumns.length} shown
                                 </span>
@@ -4719,7 +4730,9 @@ export function DataGrid<Row>({
                                 }}
                               >
                                 <Filter size={16} aria-hidden="true" />
-                                <span className="zb-menu__label">Filter</span>
+                                <span className="zb-menu__label zb-grid__view-settings-label">
+                                  Filter
+                                </span>
                                 <span className="zb-grid__view-settings-value">
                                   {viewSettings.filterSummary ?? "Filter summary unavailable"}
                                 </span>
@@ -4739,7 +4752,9 @@ export function DataGrid<Row>({
                                 }}
                               >
                                 <Layers size={16} aria-hidden="true" />
-                                <span className="zb-menu__label">Group</span>
+                                <span className="zb-menu__label zb-grid__view-settings-label">
+                                  Group
+                                </span>
                                 <span className="zb-grid__view-settings-value">
                                   {viewSettings.groupSummary ?? "Group summary unavailable"}
                                 </span>
@@ -4761,7 +4776,9 @@ export function DataGrid<Row>({
                                 }}
                               >
                                 <ArrowDownUp size={16} aria-hidden="true" />
-                                <span className="zb-menu__label">Sort</span>
+                                <span className="zb-menu__label zb-grid__view-settings-label">
+                                  Sort
+                                </span>
                                 <span className="zb-grid__view-settings-value">
                                   {viewSettings.sortSummary ?? "Sort summary unavailable"}
                                 </span>
@@ -4778,7 +4795,9 @@ export function DataGrid<Row>({
                                 onClick={() => setViewSettingsPage("main")}
                               >
                                 <ArrowLeft size={16} aria-hidden="true" />
-                                <span className="zb-menu__label">View settings</span>
+                                <span className="zb-menu__label zb-grid__view-settings-label">
+                                  View settings
+                                </span>
                               </button>
 
                               <div role="separator" className="zb-grid__view-settings-divider" />
@@ -4804,7 +4823,7 @@ export function DataGrid<Row>({
                                       <Check size={16} aria-hidden="true" />
                                     ) : null}
                                   </span>
-                                  <span className="zb-menu__label">
+                                  <span className="zb-menu__label zb-grid__view-settings-label">
                                     {option.charAt(0).toUpperCase() + option.slice(1)}
                                   </span>
                                 </button>
@@ -4824,7 +4843,9 @@ export function DataGrid<Row>({
                                   }}
                                 >
                                   <List size={16} aria-hidden="true" />
-                                  <span className="zb-menu__label">Toggle density</span>
+                                  <span className="zb-menu__label zb-grid__view-settings-label">
+                                    Toggle density
+                                  </span>
                                 </button>
                               ) : null}
                             </>
